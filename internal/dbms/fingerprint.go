@@ -51,22 +51,26 @@ func New(
 	}
 }
 
-// checkExpression fires a boolean expression via the vector and returns whether it's true.
+// checkExpression fires a boolean expression via the vector and reports
+// whether the DBMS evaluated it as true. The response must render the TRUE
+// page and its negation the FALSE page; a DBMS error page (what a wrong
+// candidate produces) matches neither and is rejected.
 func (f *FingerPrint) checkExpression(ctx context.Context, vector, expression string) bool {
-	probe := strings.ReplaceAll(vector, "[INFERENCE]", expression)
-	probe = strings.ReplaceAll(probe, "[SLEEPTIME]", "5")
-	resp, err := inject.Expression(ctx, f.cfg, f.rs, f.client, f.ictx, probe, false)
-	if err != nil {
+	fire := func(expr string) *request.HTTPResponse {
+		probe := strings.ReplaceAll(vector, "[INFERENCE]", expr)
+		probe = strings.ReplaceAll(probe, "[SLEEPTIME]", "5")
+		resp, err := inject.Expression(ctx, f.cfg, f.rs, f.client, f.ictx, probe, false)
+		if err != nil {
+			return nil
+		}
+		return resp
+	}
+	positive := fire(expression)
+	if !utils.SameResponse(positive, f.base, f.attack01, f.rs.TextOnly) {
 		return false
 	}
-	var boolCTT, boolCTF int64
-	br := utils.CheckBooleanResponses(
-		f.base, resp, f.attack01,
-		f.cfg.Code, f.cfg.MatchString, f.cfg.NotString, f.rs.TextOnly,
-		&f.rs.MatchRatio, f.rs.BoolCheckOnCT,
-		&boolCTT, &boolCTF, &f.rs.MatchRatioCheck, f.rs.Cases,
-	)
-	return br.Vulnerable
+	negative := fire("NOT (" + expression + ")")
+	return utils.SameResponse(negative, f.attack01, f.base, f.rs.TextOnly)
 }
 
 // CheckMySQL probes MySQL-specific expressions.

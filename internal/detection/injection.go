@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -19,24 +20,30 @@ import (
 
 // InjectionResult is returned when a vulnerability is confirmed.
 type InjectionResult struct {
-	Vulnerable        bool
-	URL               string
-	Data              string
-	Parameter         request.Parameter
-	Backend           string
-	InjectionType     string
-	PayloadType       string
-	Title             string
-	Vector            string
-	PreparedVector    string
-	Payload           string
-	MatchString       string
-	NotString         string
-	IsString          bool
+	Vulnerable         bool
+	URL                string
+	Data               string
+	Parameter          request.Parameter
+	Backend            string
+	InjectionType      string
+	PayloadType        string
+	Title              string
+	Vector             string
+	PreparedVector     string
+	Payload            string
+	MatchString        string
+	NotString          string
+	IsString           bool
 	BooleanFalseAttack *request.HTTPResponse
-	Base              *request.HTTPResponse
-	Vectors           map[string]string
-	Cases             []string
+	Base               *request.HTTPResponse
+	Vectors            map[string]string
+	Cases              []string
+	// Confidence is "confirmed" (differentially validated) or "tentative".
+	Confidence string
+	// Evidence is a human-readable justification used in reports.
+	Evidence string
+	// OOBDomain is set for out-of-band findings.
+	OOBDomain string
 }
 
 // expandedPayload is an internal struct for a ready-to-fire payload with prefix/suffix.
@@ -93,9 +100,35 @@ func CheckInjections(
 		}
 	}
 
+	// Techniques that decline for a diagnosable reason (a too-noisy endpoint,
+	// a missing OOB callback) explain themselves rather than failing silently.
+	warn := func(format string, args ...interface{}) {
+		if cfg.Verbose >= 1 {
+			fmt.Fprintf(os.Stderr, "[WARNING] "+format+"\n", args...)
+		}
+	}
+
+	// Out-of-band (DNS/HTTP callback) — strongest evidence, tried before the
+	// noisier inference techniques when explicitly enabled.
+	if techniques&config.TechniqueOOB != 0 && rs.OAST != nil {
+		res, err := checkOOB(ctx, cfg, rs, client, base, param, headers, injectionType, possibleDBMS)
+		if err != nil {
+			warn("%s", err)
+		}
+		if err == nil && res != nil {
+			if sess != nil && sessionPath != "" {
+				storePayload(sess, sessionPath, res, base, param, headers, injectionType)
+			}
+			return res, nil
+		}
+	}
+
 	// Time-based
 	if techniques&config.TechniqueTime != 0 {
 		res, err := checkTimeBased(ctx, cfg, rs, client, base, param, headers, injectionType, possibleDBMS)
+		if err != nil {
+			warn("%s", err)
+		}
 		if err == nil && res != nil {
 			if sess != nil && sessionPath != "" {
 				storePayload(sess, sessionPath, res, base, param, headers, injectionType)
@@ -291,6 +324,10 @@ func checkBooleanBased(
 				Base:               base,
 				Vectors:            vectors,
 				Cases:              utils.ToList(br.Case),
+				Confidence:         "confirmed",
+				Evidence: fmt.Sprintf(
+					"true/false pair differentiated by %s; 5 independent arithmetic conditions reproduced the split",
+					br.Case),
 			}, nil
 		}
 	}
@@ -325,6 +362,14 @@ func checkTimeBased(
 		IsXML:         rs.IsXML,
 	}
 
+	// Characterise endpoint latency noise once, before any payload is fired.
+	model := buildTimingModel(ctx, cfg, rs, client, ictx, base, float64(sleepSec), cfg.TimeSamples)
+	if !model.reliable {
+		return nil, fmt.Errorf(
+			"endpoint too noisy for time-based detection (%s); raise --time-sec above %.0fs or use another technique",
+			model.String(), model.stddev*6)
+	}
+
 	for _, entry := range timeBased {
 		if possibleDBMS != "" && entry.DBMS != "" && entry.DBMS != possibleDBMS {
 			continue
@@ -343,12 +388,16 @@ func checkTimeBased(
 			if err != nil {
 				continue
 			}
-			if attack.ResponseTime < float64(sleepSec) {
+			// Statistical gate, not a bare "did it take >= N seconds".
+			if attack.ResponseTime < model.threshold {
 				continue
 			}
 
-			// Confirm: fire 5 probes with different sleep times and verify correlation
-			if !confirmTimeBased(ctx, cfg, rs, client, ictx, base, ep, entry, sleepSec, attack.ResponseTime) {
+			confirmed, evidence := confirmTimingStatistical(
+				ctx, cfg, rs, client, ictx, ep.str,
+				param.Value, sleepSec, model,
+			)
+			if !confirmed {
 				continue
 			}
 
@@ -375,6 +424,8 @@ func checkTimeBased(
 				Payload:        expr,
 				Base:           base,
 				Vectors:        vectors,
+				Confidence:     "confirmed",
+				Evidence:       evidence,
 			}, nil
 		}
 	}
@@ -461,6 +512,8 @@ func checkErrorBased(
 				Payload:        ep.str,
 				Base:           base,
 				Vectors:        vectors,
+				Confidence:     "confirmed",
+				Evidence:       "DBMS error message reflected the injected expression's result in the response body",
 			}, nil
 		}
 	}
@@ -517,39 +570,27 @@ func confirmBoolean(
 	return passed >= threshold
 }
 
-// confirmTimeBased varies sleep times to confirm timing-based injection.
-func confirmTimeBased(
-	ctx context.Context,
-	cfg *config.Config,
-	rs *config.RunState,
-	client *request.Client,
-	ictx inject.InjectCtx,
-	base *request.HTTPResponse,
-	ep expandedPayload,
-	entry payloads.PayloadEntry,
-	baseSleep int,
-	detectedTime float64,
-) bool {
-	sleepTimes := []int{0, 2, 0, baseSleep, 2}
-	confirmed := 0
-	for _, st := range sleepTimes {
-		expr := strings.ReplaceAll(ep.str, "[SLEEPTIME]", fmt.Sprintf("%d", st))
-		attack, err := inject.Expression(ctx, cfg, rs, client, ictx, expr, false)
-		if err != nil {
-			continue
-		}
-		expected := attack.ResponseTime >= float64(st) && attack.ResponseTime != detectedTime
-		if st == 0 {
-			expected = attack.ResponseTime < float64(baseSleep)
-		}
-		if expected {
-			confirmed++
-		}
-	}
-	return confirmed >= 4
+// dbmsProbe is a boolean expression that only the named DBMS evaluates
+// successfully. Order is fixed so a scan is reproducible.
+type dbmsProbe struct {
+	name string
+	expr string
 }
 
-// fingerprint calls DBMS-specific boolean expressions to identify the backend.
+var dbmsProbes = []dbmsProbe{
+	{"MySQL", "QUARTER(NULL) IS NULL"},
+	{"PostgreSQL", "QUOTE_IDENT(NULL) IS NULL"},
+	{"Microsoft SQL Server", "UNICODE(SQUARE(NULL)) IS NULL"},
+	{"Oracle", "LENGTH(SYSDATE)=LENGTH(SYSDATE)"},
+	{"Microsoft Access", "VAL(CVAR(1))=1"},
+}
+
+// fingerprint identifies the backend by firing, for each candidate DBMS, an
+// expression that is TRUE on that DBMS and its negation. A DBMS is only
+// accepted when the positive probe renders the TRUE page *and* the negated
+// probe renders the FALSE page. On any other DBMS the same expression raises
+// an error, producing a third page that matches neither — which is exactly the
+// case a naive "did the response change?" check gets wrong.
 func fingerprint(
 	ctx context.Context,
 	cfg *config.Config,
@@ -559,31 +600,33 @@ func fingerprint(
 	base, attackTrue, attackFalse *request.HTTPResponse,
 	vector string, ep expandedPayload,
 ) string {
-	// Import avoidance: inline boolean expression checks
-	dbmsExpressions := map[string]string{
-		"MySQL":                "QUARTER(NULL) IS NULL",
-		"Microsoft SQL Server": "UNICODE(SQUARE(NULL)) IS NULL",
-		"PostgreSQL":           "QUOTE_IDENT(NULL) IS NULL",
-		"Oracle":               "LENGTH(SYSDATE)=LENGTH(SYSDATE)",
-	}
 	fullVector := ep.prefix + vector + ep.suffix
-	for dbms, expr := range dbmsExpressions {
+	fire := func(expr string) *request.HTTPResponse {
 		probe := strings.ReplaceAll(fullVector, "[INFERENCE]", expr)
 		probe = strings.ReplaceAll(probe, "[SLEEPTIME]", fmt.Sprintf("%d", int(cfg.TimeSec.Seconds())))
-		attack, err := inject.Expression(ctx, cfg, rs, client, ictx, probe, false)
+		probe = strings.ReplaceAll(probe, "[ORIGVALUE]", strings.ReplaceAll(ictx.Parameter.Value, "*", ""))
+		resp, err := inject.Expression(ctx, cfg, rs, client, ictx, probe, false)
 		if err != nil {
+			return nil
+		}
+		return resp
+	}
+
+	for _, p := range dbmsProbes {
+		select {
+		case <-ctx.Done():
+			return ""
+		default:
+		}
+		positive := fire(p.expr)
+		if !utils.SameResponse(positive, attackTrue, attackFalse, rs.TextOnly) {
 			continue
 		}
-		var boolCTT, boolCTF int64
-		br := utils.CheckBooleanResponses(
-			base, attack, attackFalse,
-			cfg.Code, cfg.MatchString, cfg.NotString, rs.TextOnly,
-			&rs.MatchRatio, rs.BoolCheckOnCT,
-			&boolCTT, &boolCTF, &rs.MatchRatioCheck, rs.Cases,
-		)
-		if br.Vulnerable {
-			return dbms
+		negative := fire("NOT (" + p.expr + ")")
+		if !utils.SameResponse(negative, attackFalse, attackTrue, rs.TextOnly) {
+			continue
 		}
+		return p.name
 	}
 	return ""
 }

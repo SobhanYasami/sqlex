@@ -11,6 +11,7 @@ import (
 	"github.com/SobhanYasami/sqlex/internal/inject"
 	"github.com/SobhanYasami/sqlex/internal/request"
 	"github.com/SobhanYasami/sqlex/internal/utils"
+	"github.com/SobhanYasami/sqlex/internal/waf"
 )
 
 // BasicCheckResult is returned by BasicCheck.
@@ -22,6 +23,7 @@ type BasicCheckResult struct {
 	IsResumed          bool
 	IsParameterTested  bool
 	Prioritize         bool
+	WAF                waf.Result
 }
 
 // BasicCheck performs:
@@ -58,6 +60,15 @@ func BasicCheck(
 		return result, fmt.Errorf("connection test failed: %w", err)
 	}
 	result.Base = base
+
+	// WAF fingerprint: costs one deliberately noisy request and decides whether
+	// the rest of the run needs payload mutation at all.
+	if !cfg.SkipWAF && !rs.WAF.Detected && !rs.WAF.Blocked {
+		result.WAF = FingerprintWAF(ctx, cfg, rs, client, ictx, base)
+		rs.WAF = result.WAF
+	} else {
+		result.WAF = rs.WAF
+	}
 
 	if sessionPayloadCount > 0 {
 		result.IsResumed = true
@@ -118,3 +129,34 @@ func BasicCheck(
 	return result, nil
 }
 
+// FingerprintWAF fires one loud probe and compares the reaction against the
+// baseline response to identify the security product in front of the target.
+func FingerprintWAF(
+	ctx context.Context,
+	cfg *config.Config,
+	rs *config.RunState,
+	client *request.Client,
+	ictx inject.InjectCtx,
+	base *request.HTTPResponse,
+) waf.Result {
+	for _, probe := range waf.Probes {
+		select {
+		case <-ctx.Done():
+			return waf.Result{}
+		default:
+		}
+		attack, err := inject.Expression(ctx, cfg, rs, client, ictx, probe, false)
+		if err != nil || attack == nil {
+			continue
+		}
+		res := waf.Identify(base.StatusCode, base.Headers, base.Text,
+			attack.StatusCode, attack.Headers, attack.Text)
+		if res.Detected || res.Blocked {
+			return res
+		}
+	}
+	// No block reaction; still report a passive CDN/WAF fingerprint if the
+	// baseline headers give one away.
+	return waf.Identify(base.StatusCode, base.Headers, base.Text,
+		base.StatusCode, base.Headers, "")
+}

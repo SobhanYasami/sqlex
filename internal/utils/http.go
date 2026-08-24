@@ -296,3 +296,65 @@ func SearchRegex(patterns []string, content string) string {
 	}
 	return ""
 }
+
+// blockPatterns match vendor-neutral WAF/IPS block pages. Used to feed the
+// throttle so a scan backs off instead of burning the source IP.
+var blockPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(access|request)\s+(is\s+)?(denied|blocked|forbidden|rejected)`),
+	regexp.MustCompile(`(?i)your request (has been|was) blocked`),
+	regexp.MustCompile(`(?i)malicious (request|activity|payload)`),
+	regexp.MustCompile(`(?i)(web application firewall|security policy)`),
+	regexp.MustCompile(`(?i)attention required|cloudflare ray id|incapsula incident id`),
+	regexp.MustCompile(`(?i)the requested url was rejected`),
+	regexp.MustCompile(`(?i)rate ?limit|too many requests`),
+}
+
+// LooksBlocked reports whether a response is a WAF block or rate-limit page.
+// Only the first 8KB is inspected; block pages are always small and early.
+func LooksBlocked(status int, body string) bool {
+	switch status {
+	case 403, 406, 419, 429, 503, 509:
+	default:
+		return false
+	}
+	if len(body) > 8192 {
+		body = body[:8192]
+	}
+	for _, re := range blockPatterns {
+		if re.MatchString(body) {
+			return true
+		}
+	}
+	// A bare 429 is a rate limit even without a recognisable body.
+	return status == 429
+}
+
+// SameResponse reports whether candidate is the reference page rather than the
+// other page. It is deliberately stricter than CheckBooleanResponses: a
+// candidate that merely differs from both (a DBMS error page, for instance)
+// matches neither.
+//
+// This is what keeps DBMS fingerprinting honest — comparing "did anything
+// change" instead of "did it change into the TRUE page" is how a scanner ends
+// up reporting PostgreSQL for a MySQL back end.
+func SameResponse(candidate, reference, other *request.HTTPResponse, textOnly bool) bool {
+	if candidate == nil || reference == nil || other == nil {
+		return false
+	}
+	if candidate.StatusCode != reference.StatusCode {
+		return false
+	}
+	norm := func(r *request.HTTPResponse) string {
+		if textOnly {
+			return FilterHTML(r.FilteredText, true)
+		}
+		return FilterHTML(r.Text, true)
+	}
+	c, ref, oth := norm(candidate), norm(reference), norm(other)
+	toRef := SequenceRatio(c, ref)
+	toOther := SequenceRatio(c, oth)
+	// Near-identical to the reference, and closer to it than to the opposite
+	// page. The 0.98 floor tolerates per-request noise (timestamps, CSRF
+	// tokens) without tolerating a different page.
+	return toRef >= 0.98 && toRef > toOther
+}

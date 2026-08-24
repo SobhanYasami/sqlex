@@ -59,6 +59,12 @@ func expressionRetry(
 		paramValue := strings.ReplaceAll(ictx.Parameter.Value, "*", "")
 		expr := strings.ReplaceAll(expression, "[ORIGVALUE]", paramValue)
 
+		// Payload mutation (WAF evasion) happens after rendering and before
+		// URL encoding, so tampers see the real SQL they are meant to disguise.
+		if c := rs.GetTamper(); !c.Empty() {
+			expr = c.Apply(expr)
+		}
+
 		switch ictx.InjectionType {
 		case "HEADER":
 			attackHeaders = utils.PrepareAttackRequest(
@@ -98,10 +104,24 @@ func expressionRetry(
 			hdrs[k] = vs
 		}
 	}
+	// Spoofed client-IP headers (--random-ip / --stealth). Never overwrite a
+	// header the operator set explicitly, and never clobber an injected one.
+	if spoof := rs.Throttle.SpoofHeaders(); spoof != nil {
+		for k, vs := range spoof {
+			if hdrs.Get(k) == "" {
+				hdrs[k] = vs
+			}
+		}
+	}
 
 	method := "GET"
 	if attackData != "" {
 		method = "POST"
+	}
+
+	// Pacing + circuit breaker.
+	if err := rs.Throttle.Wait(ctx); err != nil {
+		return nil, err
 	}
 
 	resp, err := client.Perform(ctx, method, attackURL, attackData, hdrs)
@@ -116,6 +136,29 @@ func expressionRetry(
 		case <-time.After(500 * time.Millisecond):
 		}
 		return expressionRetry(ctx, cfg, rs, client, ictx, expression, connectionTest, attempt+1)
+	}
+
+	blocked := utils.LooksBlocked(resp.StatusCode, resp.Text)
+	rs.MarkBlocked(blocked)
+	rs.Throttle.Observe(resp.StatusCode, resp.Headers, blocked)
+
+	// Second-order injection: the payload is stored by the first request and
+	// only evaluated when a second endpoint renders it. Detection must
+	// therefore look at the second response, including its timing.
+	if !connectionTest && cfg.SecondURL != "" {
+		secondHdrs := make(http.Header, len(hdrs))
+		for k, vs := range hdrs {
+			secondHdrs[k] = vs
+		}
+		second, serr := client.Perform(ctx, "GET", cfg.SecondURL, "", secondHdrs)
+		if serr == nil && second != nil {
+			rs.ReqCounter.Add(1)
+			sBlocked := utils.LooksBlocked(second.StatusCode, second.Text)
+			rs.MarkBlocked(sBlocked)
+			rs.Throttle.Observe(second.StatusCode, second.Headers, sBlocked)
+			second.Data = attackData
+			resp = second
+		}
 	}
 
 	// 401 handling

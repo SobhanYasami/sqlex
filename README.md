@@ -9,8 +9,14 @@ Advanced SQL injection detection and exploitation tool written in Go. Single sta
 
 ## Features
 
-- **Techniques**: boolean-based blind · error-based · time-based blind · stacked queries
+- **Techniques**: boolean-based blind · error-based · time-based blind · stacked queries · out-of-band (DNS/HTTP)
 - **DBMS**: MySQL · Microsoft SQL Server · PostgreSQL · Oracle · Microsoft Access
+- **WAF evasion**: 47 tamper scripts · WAF fingerprinting (20+ products) · `--auto-tamper` chain selection
+- **Out-of-band**: built-in interactsh client (or Burp Collaborator) for fully-blind targets
+- **Second-order**: `--second-url` evaluates the response of a *different* endpoint
+- **Anti-ban**: jittered pacing · exponential backoff on 403/429 · `Retry-After` · circuit breaker · client-IP rotation
+- **Low false positives**: differential confirmation everywhere; time-based detection models endpoint latency noise and refuses to guess
+- **Reporting**: JSONL findings · markdown report with a matched control request · curl PoC · pipeline exit codes
 - **Extraction operators**: `>` (binary search) · `NOT BETWEEN` · `IN(…)` · `=` (linear)
 - **Enumeration**: banner · current user · current DB · hostname · databases · tables · columns · full table dump (CSV)
 - **Session resumption**: SQLite-backed per-target session under `~/.sqlex/<host>/<hash>/`
@@ -28,7 +34,7 @@ go install github.com/SobhanYasami/sqlex/cmd/sqlex@latest
 **Specific version**:
 
 ```sh
-go install github.com/SobhanYasami/sqlex/cmd/sqlex@v1.1.0
+go install github.com/SobhanYasami/sqlex/cmd/sqlex@v1.2.0
 ```
 
 **From source**:
@@ -60,6 +66,18 @@ sqlex -u "http://target/page?id=1" -D mydb -T users -C "username,password" --sta
 # Load request from Burp file, use random User-Agent, 5 threads
 sqlex -r request.txt --random-agent --threads 5 --dbs
 
+# Target behind a WAF: fingerprint it and pick the tamper chain automatically
+sqlex -u "http://target/page?id=1" --auto-tamper --stealth -b
+
+# Fully blind: prove execution out-of-band via interactsh
+sqlex -u "http://target/page?id=1" -t O -b
+
+# Second-order: payload stored here, executed there
+sqlex -u "http://target/profile/update?nick=bob" --second-url "http://target/profile" -t B -b
+
+# Machine-readable findings + submission-ready report
+sqlex -u "http://target/page?id=1" -b --output-json findings.jsonl --report sqli.md
+
 # Resume a previous session (automatic — session is per-target URL hash)
 sqlex -u "http://target/page?id=1" --dump   # continues where it left off
 
@@ -85,7 +103,7 @@ sqlex -u "http://target/page?id=1" --flush-session --dbs
 
 | Flag | Short | Default | Description |
 | ------ | ------- | --------- | ----------- |
-| `--technique` | `-t` | `BT` | Techniques: `B`=boolean, `E`=error, `T`=time |
+| `--technique` | `-t` | `BT` | Techniques: `B`=boolean, `E`=error, `T`=time, `O`=out-of-band |
 | `--dbms` | | | Force back-end DBMS |
 | `--level` | | `1` | Test depth 1–5 |
 | `--test-parameter` | | | Restrict to specific parameter name |
@@ -111,6 +129,44 @@ sqlex -u "http://target/page?id=1" --flush-session --dbs
 | `--mobile` | | Mobile User-Agent |
 | `--follow-redirect` | | `true`/`false` to override redirect behaviour |
 | `--force-ssl` | | Force HTTPS |
+
+### Evasion
+
+| Flag | Description |
+| ------ | ----------- |
+| `--tamper` | Comma-separated tamper scripts, applied in order |
+| `--auto-tamper` | Pick the tamper chain from the detected WAF |
+| `--list-tampers` | List all 47 tamper scripts and exit |
+| `--identify-waf` | Fingerprint the WAF/IPS in front of the target |
+| `--skip-waf` | Skip WAF fingerprinting |
+| `--stealth` | Slow, jittered, IP-rotating pacing preset |
+| `--delay-jitter` | Random extra delay (0–N seconds) per request |
+| `--random-ip` | Spoof `X-Forwarded-For` and friends per request |
+
+### Out-of-Band
+
+| Flag | Default | Description |
+| ------ | --------- | ----------- |
+| `--oast-server` | public | Self-hosted interactsh server |
+| `--oast-token` | | interactsh authorization token |
+| `--oast-domain` | | Static collaborator domain (manual correlation) |
+| `--oast-timeout` | `25` | Seconds to wait for a callback |
+
+### Second-Order
+
+| Flag | Description |
+| ------ | ----------- |
+| `--second-url` | URL fetched and evaluated after each injected request |
+
+### Output
+
+| Flag | Description |
+| ------ | ----------- |
+| `--output-json` | Append findings as JSON lines |
+| `--report` | Write a submission-ready markdown report |
+| `--time-samples` | Baseline samples for the latency noise model (default 3) |
+
+Exit codes: `0` injection confirmed · `2` nothing found · `1` error.
 
 ### Optimisation
 
@@ -221,8 +277,13 @@ Re-running the same URL + data combination automatically resumes from where extr
 cmd/sqlex/         CLI entry point (cobra)
 internal/
   config/           Config + RunState structs
-  engine/           Orchestration: injection → enumeration
-  detection/        BasicCheck, CheckInjections (boolean/error/time)
+  engine/           Orchestration: injection → enumeration → reporting
+  detection/        BasicCheck, CheckInjections (boolean/error/time/OOB), latency model
+  tamper/           47 payload mutators for WAF evasion
+  waf/              WAF/CDN fingerprinting + tamper chain suggestion
+  oast/             interactsh client + DBMS out-of-band vectors
+  throttle/         Jitter, adaptive backoff, circuit breaker, IP rotation
+  report/           JSONL findings, curl PoC, markdown report
   dbms/             DBMS fingerprinting via boolean expression probes
   extract/          Character extraction: binary / between / in / linear search
   enumeration/      FetchBanner, FetchDBs, FetchTables, FetchColumns, DumpTable

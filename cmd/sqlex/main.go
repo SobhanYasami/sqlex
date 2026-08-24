@@ -9,13 +9,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fatih/color"
 	"github.com/SobhanYasami/sqlex/internal/config"
 	"github.com/SobhanYasami/sqlex/internal/engine"
+	"github.com/SobhanYasami/sqlex/internal/tamper"
+	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )
 
-var version = "1.1.0"
+var version = "1.2.0"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -32,6 +33,8 @@ func rootCmd() *cobra.Command {
 		delay       float64
 		timeout     float64
 		timeSec     float64
+		jitter      float64
+		oastTimeout float64
 		followRedir string
 	)
 
@@ -49,6 +52,10 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cfg.ListTampers {
+				printTampers()
+				return nil
+			}
 			if cfg.URL == "" && cfg.RequestFile == "" && cfg.BulkFile == "" {
 				_ = cmd.Help()
 				return nil
@@ -63,6 +70,8 @@ func rootCmd() *cobra.Command {
 			cfg.Delay = time.Duration(delay * float64(time.Second))
 			cfg.Timeout = time.Duration(timeout * float64(time.Second))
 			cfg.TimeSec = time.Duration(timeSec * float64(time.Second))
+			cfg.Jitter = time.Duration(jitter * float64(time.Second))
+			cfg.OASTTimeout = time.Duration(oastTimeout * float64(time.Second))
 
 			// Parse headers
 			if rawHeaders != "" {
@@ -85,11 +94,20 @@ func rootCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
+			engine.Version = version
 			eng, err := engine.New(cfg)
 			if err != nil {
 				return fmt.Errorf("init: %w", err)
 			}
-			return eng.Run(ctx)
+			if err := eng.Run(ctx); err != nil {
+				return err
+			}
+			// Exit 0 on a confirmed finding, 2 on a clean scan: lets sqlex gate
+			// a shell pipeline without parsing stdout.
+			if !eng.Found {
+				os.Exit(2)
+			}
+			return nil
 		},
 	}
 
@@ -104,7 +122,7 @@ func rootCmd() *cobra.Command {
 	f.StringVarP(&cfg.BulkFile, "bulk-file", "m", "", "Scan multiple targets from file")
 
 	// Detection
-	f.StringVarP(&technique, "technique", "t", "BT", "SQL injection techniques to use (B=boolean, E=error, T=time)")
+	f.StringVarP(&technique, "technique", "t", "BT", "SQL injection techniques to use (B=boolean, E=error, T=time, O=out-of-band)")
 	f.StringVar(&cfg.DBMS, "dbms", "", "Force back-end DBMS (e.g. MySQL)")
 	f.IntVar(&cfg.Level, "level", 1, "Level of tests to perform (1-5)")
 	f.StringVar(&cfg.Param, "test-parameter", "", "Comma-separated list of parameters to test")
@@ -152,6 +170,32 @@ func rootCmd() *cobra.Command {
 	f.IntVar(&cfg.StartLimit, "start", 0, "First dump table entry to retrieve")
 	f.IntVar(&cfg.StopLimit, "stop", 0, "Last dump table entry to retrieve")
 
+	// Evasion
+	f.StringVar(&cfg.Tamper, "tamper", "", "Comma-separated payload tamper scripts (see --list-tampers)")
+	f.BoolVar(&cfg.AutoTamper, "auto-tamper", false, "Pick a tamper chain automatically from the detected WAF")
+	f.BoolVar(&cfg.ListTampers, "list-tampers", false, "List available tamper scripts and exit")
+	f.BoolVar(&cfg.IdentifyWAF, "identify-waf", false, "Fingerprint the WAF/IPS in front of the target")
+	f.BoolVar(&cfg.SkipWAF, "skip-waf", false, "Skip WAF fingerprinting")
+	f.BoolVar(&cfg.Stealth, "stealth", false, "Slow, jittered, IP-rotating request pacing")
+	f.Float64Var(&jitter, "delay-jitter", 0, "Random extra delay (0-N seconds) added to every request")
+	f.BoolVar(&cfg.RandomIP, "random-ip", false, "Spoof client-IP headers (X-Forwarded-For et al) per request")
+
+	// Out-of-band
+	f.StringVar(&cfg.OASTServer, "oast-server", "", "Self-hosted interactsh server (default: public servers)")
+	f.StringVar(&cfg.OASTToken, "oast-token", "", "interactsh authorization token")
+	f.StringVar(&cfg.OASTDomain, "oast-domain", "", "Static collaborator domain (manual correlation, no polling)")
+	f.Float64Var(&oastTimeout, "oast-timeout", 25, "Seconds to wait for an out-of-band callback")
+
+	// Second-order
+	f.StringVar(&cfg.SecondURL, "second-url", "", "URL to fetch and evaluate after each injected request (second-order SQLi)")
+
+	// Reliability
+	f.IntVar(&cfg.TimeSamples, "time-samples", 3, "Baseline samples used to model response-time noise")
+
+	// Output
+	f.StringVar(&cfg.OutputJSON, "output-json", "", "Append findings as JSON lines to this file")
+	f.StringVar(&cfg.ReportFile, "report", "", "Write a submission-ready markdown report to this file")
+
 	// Misc
 	f.BoolVarP(&cfg.Batch, "batch", "b", false, "Never ask for user input, use default behaviour")
 	f.IntVarP(&cfg.Verbose, "verbose", "v", 1, "Verbosity level (0-6)")
@@ -176,4 +220,19 @@ func parseHeaders(raw string) http.Header {
 		h.Add(k, v)
 	}
 	return h
+}
+
+// printTampers lists every registered tamper script.
+func printTampers() {
+	entries := tamper.List()
+	bold := color.New(color.Bold)
+	bold.Fprintf(color.Output, "\n%-30s %-16s %s\n", "NAME", "DBMS", "DESCRIPTION")
+	for _, e := range entries {
+		dbms := e.DBMS
+		if dbms == "" {
+			dbms = "any"
+		}
+		fmt.Fprintf(color.Output, "%-30s %-16s %s\n", e.Name, dbms, e.Desc)
+	}
+	fmt.Fprintf(color.Output, "\n%d tamper scripts. Chain them in order: --tamper space2comment,randomcase\n\n", len(entries))
 }

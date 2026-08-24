@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -15,31 +16,46 @@ func URLDecode(s string) string {
 	return decoded
 }
 
-// URLEncode URL-encodes a string, with special-character safe set depending on context.
-// valueType "payload" uses stricter encoding.
+// URLEncode URL-encodes a string byte-wise, preserving any %XX sequence that
+// is already present.
+//
+// Preservation matters for tamper scripts: several of them (charencode,
+// space2randomblank, symboliclogical, apostrophemask, ...) deliberately emit
+// percent-encoding, and decoding-then-re-encoding would either double-encode
+// it or, for non-UTF-8 bytes such as the %bf of the GBK quote trick, corrupt
+// it into U+FFFD. isPayload selects the stricter safe set used for injected
+// values.
+//
+// Note: '+' is always escaped to %2B, so the space2plus tamper only has an
+// effect together with --skip-urlencode.
 func URLEncode(s, injectionType string, isMultipart bool, isPayload bool) string {
 	if s == "" {
 		return s
-	}
-	// Decode first to avoid double-encoding
-	decoded, err := url.QueryUnescape(s)
-	if err == nil {
-		s = decoded
 	}
 	safe := "/=*?&:;,+"
 	if isPayload {
 		safe = ""
 	}
 	var sb strings.Builder
-	for _, r := range s {
-		c := string(r)
-		if strings.ContainsRune(safe, r) || isAlphanumSafe(r) {
-			sb.WriteString(c)
-		} else {
-			sb.WriteString(url.QueryEscape(c))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		// Pass through an existing percent-escape untouched.
+		if c == '%' && i+2 < len(s) && isHexDigit(s[i+1]) && isHexDigit(s[i+2]) {
+			sb.WriteString(s[i : i+3])
+			i += 2
+			continue
 		}
+		if strings.IndexByte(safe, c) >= 0 || isAlphanumSafe(rune(c)) {
+			sb.WriteByte(c)
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("%%%02X", c))
 	}
 	return sb.String()
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 func isAlphanumSafe(r rune) bool {
@@ -63,21 +79,21 @@ func ToList(columns string) []string {
 }
 
 var dbmsDict = map[string]string{
-	"mysql":    "MySQL",
-	"mssql":   "Microsoft SQL Server",
-	"mssqlserver": "Microsoft SQL Server",
+	"mysql":              "MySQL",
+	"mssql":              "Microsoft SQL Server",
+	"mssqlserver":        "Microsoft SQL Server",
 	"microsoftsqlserver": "Microsoft SQL Server",
-	"pgsql":   "PostgreSQL",
-	"postgres": "PostgreSQL",
-	"postgresql": "PostgreSQL",
-	"oracle":  "Oracle",
-	"access":  "Microsoft Access",
-	"db2":     "IBM DB2",
-	"sqlite":  "SQLite",
-	"sybase":  "Sybase",
-	"maxdb":   "SAP MaxDB",
-	"hsqldb":  "HSQLDB",
-	"informix": "Informix",
+	"pgsql":              "PostgreSQL",
+	"postgres":           "PostgreSQL",
+	"postgresql":         "PostgreSQL",
+	"oracle":             "Oracle",
+	"access":             "Microsoft Access",
+	"db2":                "IBM DB2",
+	"sqlite":             "SQLite",
+	"sybase":             "Sybase",
+	"maxdb":              "SAP MaxDB",
+	"hsqldb":             "HSQLDB",
+	"informix":           "Informix",
 }
 
 // DBMSFullName converts a short DBMS name to the canonical full name.

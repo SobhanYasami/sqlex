@@ -357,26 +357,28 @@ func PrepareAttackRequest(
 	switch injectionType {
 	case "GET", "POST", "COOKIE":
 		if injectionType == "POST" && isJSON {
-			// JSON injection
-			reJSON := regexp.MustCompile(`(?is)(['"]` + keyEsc + `['"])(:)(\s*['"\[[]*)` + valueEsc + `(['"\],]*)`)
+			// JSON injection: group 1 = quoted key, 2 = colon, 3 = opening
+			// quote/bracket run, 4 = closing quote/bracket run. The value
+			// itself is matched but deliberately not captured.
+			reJSON := regexp.MustCompile(`(?is)(['"]` + keyEsc + `['"])(\s*:\s*)(['"\[]*)` + valueEsc + `(['"\],]*)`)
 			if replaceValue {
-				return reJSON.ReplaceAllString(text, `${1}${2}${3}`+escapeJSONVal(payload)+`${5}`)
+				return reJSON.ReplaceAllString(text, `${1}${2}${3}`+escapeJSONVal(payload)+`${4}`)
 			}
-			return reJSON.ReplaceAllString(text, `${1}${2}${3}`+escapeJSONVal(value)+escapeJSONVal(payload)+`${5}`)
+			return reJSON.ReplaceAllString(text,
+				`${1}${2}${3}`+escapeJSONVal(value)+escapeJSONVal(payload)+`${4}`)
 		}
-		prefix := ""
-		if injectionType != "GET" {
-			prefix = "?"
-		}
-		reGPC := regexp.MustCompile(`(?is)(((?:\?| |&)?` + prefix + keyEsc + `)(=)(` + valueEsc + `))`)
+		// Group 1 = the separator that proves this is a whole parameter name
+		// (start of string, ?, &, ;, or the ": " of a header), 2 = key,
+		// 3 = "=", 4 = original value. Anchoring on the separator stops "id"
+		// from matching inside "userid".
+		reGPC := regexp.MustCompile(`(?is)(^|[?&;]\s*|:\s*|\s)(` + keyEsc + `)(=)(` + valueEsc + `)`)
 		m := reGPC.FindString(text)
-		if m != "" && strings.Contains(m, "*") {
-			return reGPC.ReplaceAllString(text, `${1}${2}`+payload)
+		if (m != "" && strings.Contains(m, "*")) || replaceValue {
+			// Payload replaces the original value entirely.
+			return replaceFirst(reGPC, text, `${1}${2}${3}`+payload)
 		}
-		if replaceValue {
-			return reGPC.ReplaceAllString(text, `${1}${2}`+payload)
-		}
-		return reGPC.ReplaceAllString(text, `${1}${2}${3}`+payload)
+		// Payload is appended to the original value.
+		return replaceFirst(reGPC, text, `${1}${2}${3}${4}`+payload)
 	case "HEADER":
 		reHdr := regexp.MustCompile(`(?is)(` + keyEsc + `)(:)(\s*` + valueEsc + `)`)
 		m := reHdr.FindString(text)
@@ -387,6 +389,20 @@ func PrepareAttackRequest(
 		return reHdr.ReplaceAllString(text, `${1}${2}${3}`+payload)
 	}
 	return text
+}
+
+// replaceFirst applies repl to the first match only, leaving any later
+// occurrence of the same parameter untouched.
+func replaceFirst(re *regexp.Regexp, text, repl string) string {
+	loc := re.FindStringSubmatchIndex(text)
+	if loc == nil {
+		return text
+	}
+	var out []byte
+	out = append(out, text[:loc[0]]...)
+	out = re.ExpandString(out, repl, text, loc)
+	out = append(out, text[loc[1]:]...)
+	return string(out)
 }
 
 func escapeJSONVal(s string) string {
