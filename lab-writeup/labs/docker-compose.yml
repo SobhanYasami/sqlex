@@ -1,0 +1,40 @@
+# sqlex lab environment
+#   mysql      -> 127.0.0.1:33061   (root/labroot, db "shop")
+#   postgres   -> 127.0.0.1:54321   (lab/labpass,  db "shop")
+#   sqli-labs  -> 127.0.0.1:8081    (acgpiano/sqli-labs, MySQL 5.x + PHP)
+services:
+  mysql:
+    image: mysql:8
+    container_name: sqlex-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: labroot
+      MYSQL_DATABASE: shop
+    ports: ["127.0.0.1:33061:3306"]
+    volumes:
+      - ./seed-mysql.sql:/docker-entrypoint-initdb.d/00-seed.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-plabroot"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: sqlex-postgres
+    environment:
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: labpass
+      POSTGRES_DB: shop
+    ports: ["127.0.0.1:54321:5432"]
+    volumes:
+      - ./seed-postgres.sql:/docker-entrypoint-initdb.d/00-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d shop"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  sqli-labs:
+    image: acgpiano/sqli-labs:latest
+    container_name: sqlex-sqli-labs
+    ports: ["127.0.0.1:8081:80"]

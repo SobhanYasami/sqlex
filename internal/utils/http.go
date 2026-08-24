@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"html"
 	"regexp"
 	"strings"
 
@@ -193,7 +194,8 @@ func CheckBooleanResponses(
 		}
 	}
 
-	if res.Case == "Content Length" && *boolCTT == 0 && *boolCTF == 0 {
+	if res.Case == "Content Length" && boolCTT != nil && boolCTF != nil &&
+		*boolCTT == 0 && *boolCTF == 0 {
 		*boolCTT = ctt
 		*boolCTF = ctf
 	}
@@ -249,6 +251,32 @@ func slicesEqual(a, b []string) bool {
 	return true
 }
 
+// StripPayloadEcho removes any verbatim echo of the payload from a response
+// body, so error-based evidence is judged only on what the DBMS *computed*.
+//
+// PostgreSQL (and MSSQL, and any app that prints the failing statement) quotes
+// the offending SQL back in its error text. That echo contains the payload's
+// own marker, so a naive substring search reports every syntax error as a
+// successful error-based injection -- and attributes the target to whichever
+// DBMS the payload was written for.
+func StripPayloadEcho(body, payload string) string {
+	if payload == "" {
+		return body
+	}
+	out := body
+	for _, variant := range []string{
+		payload,
+		URLDecode(payload),
+		html.EscapeString(payload),
+		html.EscapeString(URLDecode(payload)),
+	} {
+		if variant != "" {
+			out = strings.ReplaceAll(out, variant, " ")
+		}
+	}
+	return out
+}
+
 // SearchPossibleDBMSErrors scans an HTTP response body for known SQL error patterns.
 // Returns the first matching DBMS name, or empty string.
 func SearchPossibleDBMSErrors(html string) string {
@@ -283,8 +311,11 @@ func SearchRegex(patterns []string, content string) string {
 		for i, name := range names {
 			if name == "error_based_response" && i < len(m) && m[i] != "" {
 				v := m[i]
-				// cleanup
-				v = regexp.MustCompile(`[\(\~]+`).ReplaceAllString(v, "")
+				// Trim only the payload's own wrapper characters. Stripping
+				// every "(" and "~" would corrupt real data -- a PostgreSQL
+				// banner reads "compiled by gcc (Alpine 15.2.0)".
+				v = strings.TrimLeft(v, "(~")
+				v = strings.TrimRight(v, "~")
 				v = regexp.MustCompile(`\s+`).ReplaceAllString(v, " ")
 				v = strings.TrimSpace(v)
 				if v == "" {

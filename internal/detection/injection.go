@@ -193,7 +193,7 @@ func checkSession(
 	}
 	cases := []string{}
 	if rec.Cases != "" {
-		cases = strings.Split(rec.Cases, ",")
+		cases = utils.SplitCaseList(rec.Cases)
 	}
 	return &InjectionResult{
 		Vulnerable:         true,
@@ -323,7 +323,7 @@ func checkBooleanBased(
 				BooleanFalseAttack: attackFalse,
 				Base:               base,
 				Vectors:            vectors,
-				Cases:              utils.ToList(br.Case),
+				Cases:              utils.SplitCaseList(br.Case),
 				Confidence:         "confirmed",
 				Evidence: fmt.Sprintf(
 					"true/false pair differentiated by %s; 5 independent arithmetic conditions reproduced the split",
@@ -481,10 +481,13 @@ func checkErrorBased(
 				payloads.Regex["generic_errors"],
 				payloads.Regex["mssql_string"],
 			}
-			value := utils.SearchRegex(errorPatterns, attack.Text)
+			// Judge the evidence on the response with the request echo removed:
+			// a reflected copy of the payload is not proof the DBMS evaluated it.
+			evidence := utils.StripPayloadEcho(attack.Text, ep.str)
+			value := utils.SearchRegex(errorPatterns, evidence)
 			if value == "" || value == "<blank_value>" {
 				// Also check for the generic r0oth3x49~...~END pattern
-				if !strings.Contains(attack.Text, "r0oth3x49") && !strings.Contains(attack.Text, "Injected~") {
+				if !strings.Contains(evidence, "r0oth3x49") && !strings.Contains(evidence, "Injected~") {
 					continue
 				}
 			}

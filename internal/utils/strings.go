@@ -63,6 +63,20 @@ func isAlphanumSafe(r rune) bool {
 		r == '-' || r == '_' || r == '.' || r == '~'
 }
 
+// SplitCaseList splits a comma-separated list of boolean-detection case names.
+// Unlike ToList it preserves spaces *inside* an item, so "Content Length, Page
+// Ratio" round-trips to ["Content Length", "Page Ratio"] and stays comparable
+// with the case string CheckBooleanResponses builds.
+func SplitCaseList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // ToList splits a comma-separated column list.
 func ToList(columns string) []string {
 	re := regexp.MustCompile(` +`)

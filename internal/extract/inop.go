@@ -36,11 +36,9 @@ func inOpSearch(
 			items = append(items, fmt.Sprintf("%d", i))
 		}
 		inList := strings.Join(items, ",")
-		probe := payloads.RenderProbe(dataPL, queryable, pos, mid)
-		// Replace the equality check with IN(...) membership
-		inProbe := strings.Replace(probe,
-			fmt.Sprintf("=%d", mid),
-			fmt.Sprintf(" IN(%s)", inList), 1)
+		// membership test over the lower half: ORD(...) IN(lo,...,mid)
+		inProbe := fmt.Sprintf("%s IN(%s)",
+			payloads.RenderProbeLHS(dataPL, queryable, pos), inList)
 		expr := strings.ReplaceAll(
 			strings.ReplaceAll(ectx.Vector, "[INFERENCE]", inProbe),
 			"[SLEEPTIME]", fmt.Sprintf("%d", int(cfg.TimeSec.Seconds())),

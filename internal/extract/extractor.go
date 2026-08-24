@@ -528,7 +528,7 @@ func (e *GhauriExtractor) fetchUsingErrorVector(
 		if err != nil {
 			continue
 		}
-		value := utils.SearchRegex(errorPatterns, resp.Text)
+		value := utils.SearchRegex(errorPatterns, utils.StripPayloadEcho(resp.Text, expr))
 		if value != "" && value != "<blank_value>" {
 			if e.sess != nil && cfg.SessionDir != "" && dumpType != "" {
 				_ = e.sess.UpsertResult(cfg.SessionDir, dumpType, value, len(value))

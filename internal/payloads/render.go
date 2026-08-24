@@ -35,6 +35,23 @@ func RenderVector(vector, inference, origValue string, sleepSec int) string {
 	return s
 }
 
+// RenderProbeLHS renders everything to the left of a data-extraction
+// template's own "={char}" comparison, with {query} and {position} filled in.
+// Callers append their own comparison (">", " NOT BETWEEN ...", " IN(...)").
+//
+// Splitting on the *template* matters: the extracted SQL expression routinely
+// contains its own "=" (e.g. "WHERE(TABLE_SCHEMA=0x736870)"), so rewriting the
+// first "=" of the rendered probe would corrupt the subquery instead of
+// changing the comparison.
+func RenderProbeLHS(template, queryable string, position int) string {
+	lhs := template
+	if i := strings.LastIndex(lhs, "="+TokChar); i >= 0 {
+		lhs = lhs[:i]
+	}
+	s := strings.ReplaceAll(lhs, TokQuery, queryable)
+	return strings.ReplaceAll(s, TokPosition, fmt.Sprintf("%d", position))
+}
+
 // RenderProbe builds the boolean expression for a single character probe.
 // queryable: SQL expression; template: DATA_EXTRACTION_PAYLOADS entry.
 func RenderProbe(template, queryable string, position, char int) string {

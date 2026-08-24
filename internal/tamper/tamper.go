@@ -166,6 +166,19 @@ var keywords = []string{
 // applyToKeywords rewrites each occurrence of a keyword (case-insensitive,
 // word-boundary aligned, outside quotes) using fn.
 func applyToKeywords(s string, fn func(kw string) string) string {
+	return applyToKeywordCalls(s, func(kw string, _ bool) (string, bool) {
+		return fn(kw), false
+	})
+}
+
+// applyToKeywordCalls is applyToKeywords for rewrites that must know whether a
+// keyword is a function call -- a keyword directly followed by "(". MySQL only
+// resolves a builtin when nothing separates the name from its parenthesis, so a
+// rewrite that inserts anything between them (a version comment, whitespace)
+// turns MID(...) into a call to the user-defined function `db`.`MID` and the
+// query dies with ERROR 1630. Such a rewrite returns consumedParen=true and
+// takes the "(" into its own output.
+func applyToKeywordCalls(s string, fn func(kw string, isCall bool) (string, bool)) string {
 	upper := strings.ToUpper(s)
 	type hit struct{ start, end int }
 	var hits []hit
@@ -201,9 +214,14 @@ func applyToKeywords(s string, fn func(kw string) string) string {
 		if h.start < last { // overlapping match (e.g. SUBSTR inside SUBSTRING)
 			continue
 		}
+		isCall := h.end < len(s) && s[h.end] == '('
 		sb.WriteString(s[last:h.start])
-		sb.WriteString(fn(s[h.start:h.end]))
+		repl, consumedParen := fn(s[h.start:h.end], isCall)
+		sb.WriteString(repl)
 		last = h.end
+		if consumedParen {
+			last++ // the "(" was folded into the replacement
+		}
 	}
 	sb.WriteString(s[last:])
 	return sb.String()

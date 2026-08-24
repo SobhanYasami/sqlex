@@ -1,0 +1,4 @@
+$ sqlex -u 'http://127.0.0.1:8000/mysql/waf?id=1' -t B -b --flush-session --skip-waf
+
+[INFO] testing 'GET' parameter 'id'
+[THROTTLE] 3 consecutive blocked responses (HTTP 403) — backing off to 2s; consider --tamper or --stealth

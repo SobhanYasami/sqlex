@@ -103,12 +103,22 @@ func init() {
 
 	register("versionedkeywords", "MySQL", "wrap keywords in /*!KEYWORD*/",
 		func(s string) string {
-			return applyToKeywords(s, func(kw string) string { return "/*!" + kw + "*/" })
+			return applyToKeywordCalls(s, func(kw string, isCall bool) (string, bool) {
+				if isCall {
+					return "/*!" + kw + "(*/", true
+				}
+				return "/*!" + kw + "*/", false
+			})
 		})
 
 	register("versionedmorekeywords", "MySQL", "wrap keywords in /*!50000KEYWORD*/",
 		func(s string) string {
-			return applyToKeywords(s, func(kw string) string { return "/*!50000" + kw + "*/" })
+			return applyToKeywordCalls(s, func(kw string, isCall bool) (string, bool) {
+				if isCall {
+					return "/*!50000" + kw + "(*/", true
+				}
+				return "/*!50000" + kw + "*/", false
+			})
 		})
 
 	register("halfversionedmorekeywords", "MySQL", "prefix keywords with unbalanced /*!00000",

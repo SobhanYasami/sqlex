@@ -289,6 +289,30 @@ func jsonStr(v interface{}) string {
 	}
 }
 
+// encodeForHeader escapes only what would break the header (or cookie) that
+// carries the payload, leaving the SQL otherwise verbatim so the emitted PoC
+// reproduces byte-for-byte with curl. CR/LF are always escaped -- a raw newline
+// in a header value is request splitting, and Go's client rejects it outright.
+func encodeForHeader(s string, isCookie bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\r' || c == '\n' || c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, "%%%02X", c)
+		// ';' genuinely separates cookies, so it has to go. Nothing else is
+		// escaped: cookie values are delivered verbatim (servers do not
+		// percent-decode them), so escaping a comma would hand the DBMS a
+		// literal "%2C" inside MID(x,1,1) and break every payload.
+		case isCookie && c == ';':
+			fmt.Fprintf(&b, "%%%02X", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 // PrepareAttackRequest injects a payload into the raw text (URL, data, or headers)
 // for the given parameter and injection type.
 func PrepareAttackRequest(
@@ -308,11 +332,20 @@ func PrepareAttackRequest(
 		strings.HasPrefix(payload, "(SELEC") ||
 		strings.HasPrefix(payload, "AND(")
 
+	// Cookie and header injections operate on the raw header block. Percent-
+	// encoding it would rewrite the "Cookie: pid=1" separator to "Cookie:%20pid=1",
+	// after which neither the marker match nor the parameter regex finds the
+	// parameter and the payload is silently dropped. Their payloads are instead
+	// sanitised for the container they travel in.
+	rawContainer := injectionType == "COOKIE" || injectionType == "HEADER"
+
 	if !isJSON && key != "#1*" && !skipURLEnc {
-		text = URLEncode(text, injectionType, isMultipart, false)
-		key = URLEncode(key, injectionType, isMultipart, false)
-		value = URLEncode(value, injectionType, isMultipart, false)
-		if !skipURLEnc {
+		if rawContainer {
+			payload = encodeForHeader(payload, injectionType == "COOKIE")
+		} else {
+			text = URLEncode(text, injectionType, isMultipart, false)
+			key = URLEncode(key, injectionType, isMultipart, false)
+			value = URLEncode(value, injectionType, isMultipart, false)
 			payload = URLEncode(payload, injectionType, isMultipart, true)
 		}
 	}
@@ -361,11 +394,30 @@ func PrepareAttackRequest(
 			// quote/bracket run, 4 = closing quote/bracket run. The value
 			// itself is matched but deliberately not captured.
 			reJSON := regexp.MustCompile(`(?is)(['"]` + keyEsc + `['"])(\s*:\s*)(['"\[]*)` + valueEsc + `(['"\],]*)`)
-			if replaceValue {
-				return reJSON.ReplaceAllString(text, `${1}${2}${3}`+escapeJSONVal(payload)+`${4}`)
+			loc := reJSON.FindStringSubmatchIndex(text)
+			if loc == nil {
+				return text
 			}
-			return reJSON.ReplaceAllString(text,
-				`${1}${2}${3}`+escapeJSONVal(value)+escapeJSONVal(payload)+`${4}`)
+			grp := func(i int) string {
+				if loc[2*i] < 0 {
+					return ""
+				}
+				return text[loc[2*i]:loc[2*i+1]]
+			}
+			opening := grp(3)
+			inner := escapeJSONVal(payload)
+			if !replaceValue {
+				inner = escapeJSONVal(value) + inner
+			}
+			// An unquoted scalar ({"id": 1}) cannot hold a SQL payload and stay
+			// valid JSON -- the body would fail to parse and the request would
+			// never reach the query. Quote it so the payload arrives as a
+			// string value, which is what the application concatenates anyway.
+			quoted := strings.HasSuffix(opening, `"`) || strings.HasSuffix(opening, "'")
+			if !quoted {
+				inner = `"` + inner + `"`
+			}
+			return text[:loc[0]] + grp(1) + grp(2) + opening + inner + grp(4) + text[loc[1]:]
 		}
 		// Group 1 = the separator that proves this is a whole parameter name
 		// (start of string, ?, &, ;, or the ": " of a header), 2 = key,

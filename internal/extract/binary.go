@@ -30,9 +30,7 @@ func binarySearch(
 		}
 		mid := (lo + hi) / 2
 		// Build: ORD(MID({queryable},{pos},1)) > {mid}
-		probe := payloads.RenderProbe(dataPL, queryable, pos, mid)
-		// Replace '=' with '>' for binary search
-		binaryProbe := strings.Replace(probe, "=", ">", 1)
+		binaryProbe := fmt.Sprintf("%s>%d", payloads.RenderProbeLHS(dataPL, queryable, pos), mid)
 		expr := strings.ReplaceAll(
 			strings.ReplaceAll(ectx.Vector, "[INFERENCE]", binaryProbe),
 			"[SLEEPTIME]", fmt.Sprintf("%d", int(cfg.TimeSec.Seconds())),

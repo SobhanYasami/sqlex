@@ -66,6 +66,18 @@ func rootCmd() *cobra.Command {
 				cfg.Technique = config.ParseTechniques(technique)
 			}
 
+			// Second-order evaluation reads state the injected request left on
+			// the server. Concurrent workers overwrite each other's stored
+			// payload between the write and the read, so every worker scores its
+			// probe against someone else's payload and the extracted value comes
+			// back quietly wrong. The exchange has to stay serial.
+			if cfg.SecondURL != "" && cfg.Threads > 1 {
+				fmt.Fprintf(os.Stderr,
+					"[WARNING] --second-url requires sequential requests; ignoring --threads %d\n",
+					cfg.Threads)
+				cfg.Threads = 1
+			}
+
 			// Parse durations
 			cfg.Delay = time.Duration(delay * float64(time.Second))
 			cfg.Timeout = time.Duration(timeout * float64(time.Second))
