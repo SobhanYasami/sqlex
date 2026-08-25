@@ -45,6 +45,12 @@ type PayloadRecord struct {
 	// not an inference template — a UNION probe, for instance.
 	Prefix string
 	Suffix string
+	// Evidence is the justification recorded when the finding was first
+	// confirmed. A resumed run reports this rather than the fact of its own
+	// resumption: "resumed from session" is true of the run, but it is not
+	// evidence that the target is vulnerable, and a report that says so gives
+	// a triager nothing to check.
+	Evidence string
 }
 
 // StorageRecord maps to a storage row.
@@ -130,6 +136,7 @@ func (s *Session) Init(path string) error {
 	// Same for prefix/suffix, added when UNION column counting landed.
 	_, _ = db.Exec(sqlAddPrefix)
 	_, _ = db.Exec(sqlAddSuffix)
+	_, _ = db.Exec(sqlAddEvidence)
 	return nil
 }
 
@@ -143,7 +150,7 @@ func (s *Session) SavePayload(path string, r PayloadRecord) (int64, error) {
 		r.Title, r.Attempts, r.Payload, r.Vector, r.Backend,
 		r.Parameter, r.InjectionType, r.PayloadType, r.Endpoint,
 		r.ParameterType, r.String, r.NotString, r.Attack01, r.Attack00, r.Cases,
-		r.Prefix, r.Suffix,
+		r.Prefix, r.Suffix, r.Evidence,
 	)
 	if err != nil {
 		return 0, err
@@ -162,7 +169,7 @@ func (s *Session) FetchPayload(path string) (*PayloadRecord, error) {
 	err = row.Scan(&r.ID, &r.Title, &r.Attempts, &r.Payload, &r.Vector,
 		&r.Backend, &r.Parameter, &r.InjectionType, &r.PayloadType,
 		&r.Endpoint, &r.ParameterType, &r.String, &r.NotString,
-		&r.Attack01, &r.Attack00, &r.Cases, &r.Prefix, &r.Suffix)
+		&r.Attack01, &r.Attack00, &r.Cases, &r.Prefix, &r.Suffix, &r.Evidence)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -7,12 +7,15 @@ Advanced SQL injection detection and exploitation tool written in Go. Single sta
 
 **→ [Full User Guide & Tool Chaining (nuclei, katana, ffuf, Burp)](docs/USERGUIDE.md)**
 
-**→ [Lab writeups](lab-writeup/README.md)** — 22 labs solved end to end with full
-transcripts and ground-truth checks, including three live PortSwigger Web Security Academy
+**→ [Lab writeups](lab-writeup/README.md)** — 25 labs solved end to end with full
+transcripts and ground-truth checks, including six live PortSwigger Web Security Academy
 targets ([LAB-20](lab-writeup/writeups/LAB-20.md): Oracle, credential table dumped blind;
 [LAB-21](lab-writeup/writeups/LAB-21.md): PostgreSQL, UNION column count;
-[LAB-22](lab-writeup/writeups/LAB-22.md): PostgreSQL, UNION text column — solved by the tool
-outright).
+[LAB-22](lab-writeup/writeups/LAB-22.md): PostgreSQL, UNION text column;
+[LAB-23](lab-writeup/writeups/LAB-23.md): PostgreSQL, credentials read through a UNION in one
+request; [LAB-24](lab-writeup/writeups/LAB-24.md): PostgreSQL, both fields through a single
+string-compatible column; [LAB-25](lab-writeup/writeups/LAB-25.md): PostgreSQL, blind through
+a tracking cookie with no error and no size signal).
 
 ## Features
 
@@ -26,7 +29,7 @@ outright).
 - **Reporting**: JSONL findings · markdown report with a matched control request · curl PoC · pipeline exit codes
 - **Extraction operators**: `>` (binary search) · `NOT BETWEEN` · `IN(…)` · `=` (linear)
 - **Enumeration**: banner · current user · current DB · hostname · databases · tables · columns · full table dump (CSV)
-- **UNION prep**: `--union-cols` counts the columns the vulnerable query returns, cross-checking a `UNION SELECT NULL,…` ramp against an `ORDER BY` ramp; `--union-char` then finds which of them carries string data back into the response
+- **UNION prep**: `--union-cols` counts the columns the vulnerable query returns, cross-checking a `UNION SELECT NULL,…` ramp against an `ORDER BY` ramp; `--union-char` finds which of them carries string data back into the response, and `--union-dump` reads a named table out through it in a single request
 - **Session resumption**: SQLite-backed per-target session under `~/.sqlex/<host>/<hash>/`
 - **Concurrency**: goroutine pool (`--threads N`) for parallel character extraction
 - **Injection points**: GET · POST · Cookie · HTTP headers · JSON body · XML body · multipart
@@ -88,6 +91,9 @@ sqlex -u "http://target/filter?category=Gifts" -b --union-cols
 
 # ...and find which of them can actually carry a string out
 sqlex -u "http://target/filter?category=Gifts" -b --union-char
+
+# ...then read another table through it — one request, not one per bit
+sqlex -u "http://target/filter?category=Gifts" -b --union-dump -T users -C 'username,password'
 
 # Machine-readable findings + submission-ready report
 sqlex -u "http://target/page?id=1" -b --output-json findings.jsonl --report sqli.md
@@ -218,6 +224,7 @@ Exit codes: `0` injection confirmed · `2` nothing found · `1` error.
 | `--union-cols-max` | | Highest width both ramps probe (default 30) |
 | `--union-char` | | Which columns carry string data (step 2; implies `--union-cols`) |
 | `--union-value` | | Pin the probe string instead of a random token |
+| `--union-dump` | | Read `-T`/`-C` out through the UNION in one request (step 3) |
 
 ### Misc
 

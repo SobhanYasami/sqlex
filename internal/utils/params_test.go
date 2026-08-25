@@ -233,3 +233,25 @@ func TestSameResponseEchoStillSeparatesDifferentPages(t *testing.T) {
 		t.Error("false page matched the true page after stripping")
 	}
 }
+
+// Go expands "$name" in a regexp replacement, so a payload containing '$' was
+// silently truncated on the paths that splice it in with a replacement
+// template. Oracle's (SELECT banner FROM v$version ...) reached the target as
+// "v", and the only symptom was an enumeration step that quietly returned
+// nothing.
+func TestDollarInPayloadSurvivesInjection(t *testing.T) {
+	payload := " AND (SELECT banner FROM v$version WHERE ROWNUM=1) IS NOT NULL"
+	for _, tc := range []struct {
+		name, text, injType string
+		param               request.Parameter
+	}{
+		{"GET", "http://t/x?id=1", "GET", request.Parameter{Key: "id", Value: "1"}},
+		{"COOKIE", "Cookie: TrackingId=abc", "COOKIE", request.Parameter{Key: "TrackingId", Value: "abc"}},
+		{"HEADER", "X-Client-Id: 1", "HEADER", request.Parameter{Key: "X-Client-Id", Value: "1"}},
+	} {
+		got := PrepareAttackRequest(tc.text, payload, tc.param, tc.injType, false, false, false, true, "Oracle")
+		if !strings.Contains(got, "v$version") {
+			t.Errorf("%s: '$' eaten by the replacement template: %q", tc.name, got)
+		}
+	}
+}

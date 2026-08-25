@@ -95,12 +95,47 @@ VALUES ('AND boolean-based blind',1,"' AND 1=1-- x","' AND [INFERENCE]-- x",'Pos
 		t.Errorf("expected empty break-out on an old record, got %q / %q", rec.Prefix, rec.Suffix)
 	}
 
-	// And a record written after the migration round-trips both new columns.
+	// A pre-migration record has no stored evidence; the caller substitutes a
+	// statement about the target rather than reporting the empty string.
+	if rec.Evidence != "" {
+		t.Errorf("expected no stored evidence on an old record, got %q", rec.Evidence)
+	}
+
+	// And a record written after the migration round-trips all three new columns.
 	if _, err := s.SavePayload(path, PayloadRecord{
 		Title: "t", Attempts: 1, Payload: "p", Vector: "v", Backend: "PostgreSQL",
 		Parameter: `{"Key":"category"}`, InjectionType: "GET", PayloadType: "boolean-based blind",
 		Endpoint: "http://t/filter", Prefix: "' ", Suffix: "-- wXyW",
+		Evidence: "true/false pair differentiated by Page Ratio",
 	}); err != nil {
 		t.Fatalf("SavePayload after migration: %v", err)
+	}
+}
+
+// A warm run reports the evidence recorded when the finding was confirmed, not
+// the fact that it resumed. The report is written for someone who has to check
+// the claim, and "resumed from session" gives them nothing to check.
+func TestEvidenceSurvivesTheSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.sqlite")
+	s := New()
+	if err := s.Init(path); err != nil {
+		t.Fatal(err)
+	}
+	want := "true/false pair differentiated by Page Ratio; 5 independent arithmetic conditions reproduced the split"
+	if _, err := s.SavePayload(path, PayloadRecord{
+		Title: "AND boolean-based blind", Attempts: 1, Payload: "' AND 1=1-- x",
+		Vector: "' AND [INFERENCE]-- x", Backend: "PostgreSQL",
+		Parameter: `{"Key":"category"}`, InjectionType: "GET",
+		PayloadType: "boolean-based blind", Endpoint: "http://t/filter",
+		Evidence: want,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.FetchPayload(path)
+	if err != nil || rec == nil {
+		t.Fatalf("FetchPayload: %v", err)
+	}
+	if rec.Evidence != want {
+		t.Errorf("Evidence = %q, want %q", rec.Evidence, want)
 	}
 }

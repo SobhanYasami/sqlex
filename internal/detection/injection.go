@@ -46,6 +46,10 @@ type InjectionResult struct {
 	Cases              []string
 	// Confidence is "confirmed" (differentially validated) or "tentative".
 	Confidence string
+	// Resumed reports that this finding was replayed from a session file
+	// rather than detected in this run. It is a property of the run, not of
+	// the target, so it belongs in the console output and never in Evidence.
+	Resumed bool
 	// Evidence is a human-readable justification used in reports.
 	Evidence string
 	// OOBDomain is set for out-of-band findings.
@@ -232,7 +236,11 @@ func checkSession(
 		// session, so a resumed one is confirmed too; without this the report
 		// of a warm run downgraded itself to "tentative".
 		Confidence: "confirmed",
-		Evidence:   "resumed from session: true/false split recorded at detection time",
+		Resumed:    true,
+		// The evidence is the one recorded when the finding was confirmed.
+		// Session files written before the evidence column existed have none,
+		// so fall back to describing what the session guarantees.
+		Evidence: resumedEvidence(rec.Evidence),
 	}
 }
 
@@ -794,6 +802,7 @@ func storePayload(
 		Cases:         casesStr,
 		Prefix:        res.Prefix,
 		Suffix:        res.Suffix,
+		Evidence:      res.Evidence,
 	})
 }
 
@@ -806,4 +815,14 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s[:n-1] + "…"
+}
+
+// resumedEvidence returns the evidence recorded at detection time, or a
+// statement of what resumption itself guarantees when the session predates the
+// evidence column. Either way it describes the target, not the run.
+func resumedEvidence(stored string) string {
+	if strings.TrimSpace(stored) != "" {
+		return stored
+	}
+	return "true/false split recorded and differentially confirmed at detection time"
 }

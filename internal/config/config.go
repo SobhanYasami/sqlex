@@ -127,6 +127,10 @@ type Config struct {
 	// something outside the tool has to recognise it.
 	UnionChar  bool
 	UnionValue string
+	// UnionDump reads rows out through the UNION itself rather than by
+	// inference — the third step, and the only one that returns data. Uses
+	// Table and Columns.
+	UnionDump  bool
 	DB         string
 	Table      string
 	Columns    string

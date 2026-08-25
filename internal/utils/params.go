@@ -371,7 +371,7 @@ func PrepareAttackRequest(
 			}
 		}
 		return regexp.MustCompile(`(?is)(/`+regexp.QuoteMeta(value)+`)`).
-			ReplaceAllString(text, "${1}"+payload)
+			ReplaceAllString(text, "${1}"+literalRepl(payload))
 	}
 
 	// Value with custom injection marker
@@ -427,24 +427,34 @@ func PrepareAttackRequest(
 		m := reGPC.FindString(text)
 		if (m != "" && strings.Contains(m, "*")) || replaceValue {
 			// Payload replaces the original value entirely.
-			return replaceFirst(reGPC, text, `${1}${2}${3}`+payload)
+			return replaceFirst(reGPC, text, `${1}${2}${3}`+literalRepl(payload))
 		}
 		// Payload is appended to the original value.
-		return replaceFirst(reGPC, text, `${1}${2}${3}${4}`+payload)
+		return replaceFirst(reGPC, text, `${1}${2}${3}${4}`+literalRepl(payload))
 	case "HEADER":
 		reHdr := regexp.MustCompile(`(?is)(` + keyEsc + `)(:)(\s*` + valueEsc + `)`)
 		m := reHdr.FindString(text)
 		if m != "" && strings.Contains(m, "*") {
-			result := reHdr.ReplaceAllString(text, `${1}${2}${3}`+payload)
+			result := reHdr.ReplaceAllString(text, `${1}${2}${3}`+literalRepl(payload))
 			return strings.Replace(result, "*", "", 1)
 		}
-		return reHdr.ReplaceAllString(text, `${1}${2}${3}`+payload)
+		return reHdr.ReplaceAllString(text, `${1}${2}${3}`+literalRepl(payload))
 	}
 	return text
 }
 
 // replaceFirst applies repl to the first match only, leaving any later
 // occurrence of the same parameter untouched.
+// literalRepl escapes a payload for use as a regexp replacement template.
+//
+// Go expands "$name" and "${name}" inside a replacement string, so any '$' in
+// the payload is read as a capture-group reference and expands to nothing.
+// Oracle's banner query is (SELECT banner FROM v$version WHERE ROWNUM=1), which
+// arrived at the target as "v" -- a valid-looking query against a table that
+// does not exist. The failure was silent: the length probe simply never found
+// an answer. Doubling the '$' yields a literal one.
+func literalRepl(s string) string { return strings.ReplaceAll(s, "$", "$$") }
+
 func replaceFirst(re *regexp.Regexp, text, repl string) string {
 	loc := re.FindStringSubmatchIndex(text)
 	if loc == nil {

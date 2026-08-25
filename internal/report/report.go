@@ -41,8 +41,11 @@ type Finding struct {
 	// CurlControl is the matched control request (a condition that is false
 	// instead of true). A boolean-blind report is only convincing as a pair:
 	// same request, one bit flipped, two different responses.
-	CurlControl string  `json:"curl_poc_control,omitempty"`
-	SecondURL   string  `json:"second_order_url,omitempty"`
+	CurlControl string `json:"curl_poc_control,omitempty"`
+	SecondURL   string `json:"second_order_url,omitempty"`
+	// Invocation is the command line that produced this finding, with
+	// credential-bearing values redacted.
+	Invocation  string  `json:"invocation,omitempty"`
 	Requests    int64   `json:"requests"`
 	ElapsedSecs float64 `json:"elapsed_seconds"`
 }
@@ -166,11 +169,25 @@ func Markdown(f Finding) string {
 	}
 
 	sb.WriteString("## Reproduction with sqlex\n\n```bash\n")
-	fmt.Fprintf(&sb, "sqlex -u %s --dbms \"%s\" --technique %s", shellQuote(f.Target), f.DBMS, techniqueFlag(f.Technique))
-	if len(f.Tampers) > 0 {
-		fmt.Fprintf(&sb, " --tamper %s", strings.Join(f.Tampers, ","))
+	if f.Invocation != "" {
+		// The command actually run, not a reconstruction of it. A reader who
+		// cannot reproduce the finding with the exact invocation has learned
+		// something; one who cannot reproduce it with a plausible-looking
+		// command that was never executed has learned nothing.
+		sb.WriteString(f.Invocation)
+	} else {
+		fmt.Fprintf(&sb, "sqlex -u %s --dbms \"%s\" --technique %s", shellQuote(f.Target), f.DBMS, techniqueFlag(f.Technique))
+		if len(f.Tampers) > 0 {
+			fmt.Fprintf(&sb, " --tamper %s", strings.Join(f.Tampers, ","))
+		}
+		sb.WriteString(" --banner --current-user --current-db -b")
 	}
-	sb.WriteString(" --banner --current-user --current-db -b\n```\n\n")
+	sb.WriteString("\n```\n")
+	if strings.Contains(f.Invocation, redactedMarker) {
+		sb.WriteString("\n> Credential-bearing arguments are shown as `" + redactedMarker +
+			"`; substitute your own to reproduce.\n")
+	}
+	sb.WriteString("\n")
 
 	sb.WriteString("## Impact\n\n")
 	sb.WriteString("An attacker can enumerate and exfiltrate the contents of the database, " +
@@ -193,6 +210,107 @@ func Markdown(f Finding) string {
 		"the least privilege required.\n")
 
 	return sb.String()
+}
+
+// redactedMarker replaces the value of any argument that carries a credential.
+const redactedMarker = "<redacted>"
+
+// secretFlags are flags whose value is a credential by definition. Their
+// values never reach a report: a report is written to be sent to someone else,
+// and a session cookie pasted into a vendor ticket is a second vulnerability.
+var secretFlags = map[string]bool{
+	"--cookie":     true,
+	"--oast-token": true,
+}
+
+// secretHeaders are header names whose value is redacted when passed with -H.
+var secretHeaders = []string{
+	"authorization", "cookie", "proxy-authorization",
+	"x-api-key", "x-auth-token", "x-access-token", "x-csrf-token", "api-key",
+}
+
+// Invocation renders argv as a reproducible shell command with credentials
+// removed. Flag values are redacted whole; -H values are redacted only past
+// the header name, so the reader still knows which header was needed.
+func Invocation(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	out := []string{"sqlex"}
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+
+		// --flag=value
+		if strings.HasPrefix(a, "-") && strings.Contains(a, "=") {
+			name, val, _ := strings.Cut(a, "=")
+			switch {
+			case secretFlags[name]:
+				out = append(out, name+"="+redactedMarker)
+			case isHeaderFlag(name):
+				out = append(out, name+"="+shellQuote(redactHeader(val)))
+			default:
+				out = append(out, name+"="+shellQuote(val))
+			}
+			continue
+		}
+
+		// --flag value
+		if secretFlags[a] || isHeaderFlag(a) || a == "--proxy" {
+			out = append(out, a)
+			if i+1 < len(args) {
+				i++
+				switch {
+				case isHeaderFlag(a):
+					out = append(out, shellQuote(redactHeader(args[i])))
+				case a == "--proxy":
+					out = append(out, shellQuote(redactProxy(args[i])))
+				default:
+					out = append(out, redactedMarker)
+				}
+			}
+			continue
+		}
+
+		if strings.HasPrefix(a, "-") {
+			out = append(out, a)
+			continue
+		}
+		out = append(out, shellQuote(a))
+	}
+	return strings.Join(out, " ")
+}
+
+func isHeaderFlag(name string) bool { return name == "-H" || name == "--headers" }
+
+// redactHeader keeps "Authorization:" and drops what follows it. Headers are
+// newline-separated in a single argument.
+func redactHeader(v string) string {
+	lines := strings.Split(v, "\n")
+	for i, line := range lines {
+		name, _, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(name))
+		for _, secret := range secretHeaders {
+			if key == secret {
+				lines[i] = strings.TrimSpace(name) + ": " + redactedMarker
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// redactProxy strips userinfo from a proxy URL, keeping the host so the reader
+// knows a proxy was in the path.
+func redactProxy(v string) string {
+	u, err := url.Parse(v)
+	if err != nil || u.User == nil {
+		return v
+	}
+	u.User = url.User(redactedMarker)
+	return u.String()
 }
 
 func techniqueFlag(technique string) string {

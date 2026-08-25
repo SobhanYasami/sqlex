@@ -7,7 +7,12 @@ holding usernames and passwords and the columns it contains, retrieve its conten
 log in as `administrator`". The instance handed out for this run is backed by **Oracle
 11g XE**.
 **Transcript** [`../transcripts/LAB-20-portswigger-oracle-union.txt`](../transcripts/LAB-20-portswigger-oracle-union.txt)
-**Generated report** [`LAB-20-report.md`](LAB-20-report.md)
+**Generated report** [`LAB-20-report.md`](LAB-20-report.md) — captured before the report
+generator was fixed, and the instance was gone before it could be regenerated, so it still
+shows the two defects that artifact exposed: a resumed run reporting its own resumption as
+"observed evidence", and a "Reproduction with sqlex" line reconstructed from flags rather
+than echoing the command actually run. Both are fixed in the tree; see
+[`../transcripts/LAB-01-report.md`](../transcripts/LAB-01-report.md) for current output.
 **Instance** ephemeral — Academy labs are torn down after a period of inactivity, so the
 URL above no longer resolves. Everything below was captured while it was live.
 
