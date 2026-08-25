@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -287,7 +288,7 @@ func (e *Engine) Run(ctx context.Context) error {
 
 	// -- Enumerate --
 
-	if cfg.UnionCols {
+	if cfg.UnionCols || cfg.UnionChar {
 		e.probeUnionColumns(ctx, injResult, headers)
 	}
 
@@ -580,7 +581,7 @@ func (e *Engine) printRunStats() {
 func wantsEnumeration(cfg *config.Config) bool {
 	return cfg.GetBanner || cfg.CurrentUser || cfg.CurrentDB || cfg.Hostname ||
 		cfg.GetDBs || cfg.GetTables || cfg.GetColumns || cfg.Dump || cfg.CountOnly ||
-		cfg.UnionCols
+		cfg.UnionCols || cfg.UnionChar
 }
 
 // probeUnionColumns runs the UNION/ORDER BY column-count ramps and reports
@@ -673,6 +674,98 @@ func (e *Engine) probeUnionColumns(ctx context.Context, injResult *detection.Inj
 		}
 	}
 	cyan.Fprintf(color.Output, "[INFO] union payload: %s\n", res.Payload)
+
+	if cfg.UnionChar {
+		e.probeUnionTextColumn(ctx, uctx, res.Count)
+	}
+}
+
+// probeUnionTextColumn is step two: which of the counted columns can actually
+// carry a string back out. Split from the count so the count still prints when
+// this half finds nothing.
+func (e *Engine) probeUnionTextColumn(ctx context.Context, uctx union.Ctx, cols int) {
+	cfg := e.cfg
+	tres, err := union.DetectTextColumn(ctx, cfg, e.rs, e.client, uctx, cols, cfg.UnionValue)
+	if err != nil {
+		red.Fprintf(color.Error, "[ERROR] --union-char: %s\n", err)
+		return
+	}
+	if cfg.Verbose >= 2 {
+		for _, p := range tres.Probes {
+			state := "rejected"
+			switch {
+			case p.Visible:
+				state = "visible"
+			case p.Parsed:
+				state = "parsed"
+			}
+			note := p.Note
+			if note != "" {
+				note = " (" + note + ")"
+			}
+			fmt.Fprintf(color.Output, "  [PROBE] col %-2d %-52s HTTP %d %6d bytes  %s%s\n",
+				p.Position, truncateMid(p.Payload, 52), p.Status, p.Length, state, note)
+		}
+	}
+	if len(tres.Columns) == 0 {
+		yellow.Fprintf(color.Output,
+			"[WARNING] --union-char: no column carried the string '%s' back into the response\n", tres.Value)
+		if len(tres.ParsedOnly) > 0 {
+			yellow.Fprintf(color.Output,
+				"[WARNING] %s accepted the string but the application never rendered it; this endpoint cannot carry data out of those positions\n",
+				pluralCols(tres.ParsedOnly))
+		}
+		return
+	}
+	green.Fprintf(color.Output, "[INFO] %s %s string data (value '%s' rendered in the response)\n",
+		pluralCols(tres.Columns), verbCarry(tres.Columns), tres.Value)
+	if len(tres.ParsedOnly) > 0 {
+		cyan.Fprintf(color.Output,
+			"[INFO] %s accepted the string but %s not rendered\n",
+			pluralCols(tres.ParsedOnly), verbBe(tres.ParsedOnly))
+	}
+	cyan.Fprintf(color.Output, "[INFO] union payload: %s\n", tres.Payload)
+}
+
+// pluralCols renders "column 2" or "columns 2, 3, 4".
+func pluralCols(ns []int) string {
+	if len(ns) == 1 {
+		return "column " + strconv.Itoa(ns[0])
+	}
+	return "columns " + joinInts(ns)
+}
+
+func verbCarry(ns []int) string {
+	if len(ns) == 1 {
+		return "carries"
+	}
+	return "carry"
+}
+
+func verbBe(ns []int) string {
+	if len(ns) == 1 {
+		return "was"
+	}
+	return "were"
+}
+
+func joinInts(ns []int) string {
+	parts := make([]string, len(ns))
+	for i, n := range ns {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// truncateMid shortens a long padded payload from the middle, which keeps both
+// the leading break-out and the trailing comment visible.
+func truncateMid(s string, n int) string {
+	if len(s) <= n || n < 8 {
+		return s
+	}
+	head := (n - 1) / 2
+	tail := n - 1 - head
+	return s[:head] + "…" + s[len(s)-tail:]
 }
 
 func maxOr(v, fallback int) int {

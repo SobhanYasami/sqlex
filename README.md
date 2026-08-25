@@ -7,10 +7,12 @@ Advanced SQL injection detection and exploitation tool written in Go. Single sta
 
 **→ [Full User Guide & Tool Chaining (nuclei, katana, ffuf, Burp)](docs/USERGUIDE.md)**
 
-**→ [Lab writeups](lab-writeup/README.md)** — 21 labs solved end to end with full
-transcripts and ground-truth checks, including two live PortSwigger Web Security Academy
+**→ [Lab writeups](lab-writeup/README.md)** — 22 labs solved end to end with full
+transcripts and ground-truth checks, including three live PortSwigger Web Security Academy
 targets ([LAB-20](lab-writeup/writeups/LAB-20.md): Oracle, credential table dumped blind;
-[LAB-21](lab-writeup/writeups/LAB-21.md): PostgreSQL, UNION column count).
+[LAB-21](lab-writeup/writeups/LAB-21.md): PostgreSQL, UNION column count;
+[LAB-22](lab-writeup/writeups/LAB-22.md): PostgreSQL, UNION text column — solved by the tool
+outright).
 
 ## Features
 
@@ -24,7 +26,7 @@ targets ([LAB-20](lab-writeup/writeups/LAB-20.md): Oracle, credential table dump
 - **Reporting**: JSONL findings · markdown report with a matched control request · curl PoC · pipeline exit codes
 - **Extraction operators**: `>` (binary search) · `NOT BETWEEN` · `IN(…)` · `=` (linear)
 - **Enumeration**: banner · current user · current DB · hostname · databases · tables · columns · full table dump (CSV)
-- **UNION prep**: `--union-cols` counts the columns the vulnerable query returns, cross-checking a `UNION SELECT NULL,…` ramp against an `ORDER BY` ramp
+- **UNION prep**: `--union-cols` counts the columns the vulnerable query returns, cross-checking a `UNION SELECT NULL,…` ramp against an `ORDER BY` ramp; `--union-char` then finds which of them carries string data back into the response
 - **Session resumption**: SQLite-backed per-target session under `~/.sqlex/<host>/<hash>/`
 - **Concurrency**: goroutine pool (`--threads N`) for parallel character extraction
 - **Injection points**: GET · POST · Cookie · HTTP headers · JSON body · XML body · multipart
@@ -83,6 +85,9 @@ sqlex -u "http://target/profile/update?nick=bob" --second-url "http://target/pro
 
 # Count the columns the query returns, before writing a UNION payload by hand
 sqlex -u "http://target/filter?category=Gifts" -b --union-cols
+
+# ...and find which of them can actually carry a string out
+sqlex -u "http://target/filter?category=Gifts" -b --union-char
 
 # Machine-readable findings + submission-ready report
 sqlex -u "http://target/page?id=1" -b --output-json findings.jsonl --report sqli.md
@@ -211,6 +216,8 @@ Exit codes: `0` injection confirmed · `2` nothing found · `1` error.
 | `--stop` | | Last row offset |
 | `--union-cols` | | Column count of the vulnerable query (UNION attack step 1) |
 | `--union-cols-max` | | Highest width both ramps probe (default 30) |
+| `--union-char` | | Which columns carry string data (step 2; implies `--union-cols`) |
+| `--union-value` | | Pin the probe string instead of a random token |
 
 ### Misc
 

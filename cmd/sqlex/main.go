@@ -221,6 +221,8 @@ func rootCmd() *cobra.Command {
 	f.BoolVar(&cfg.CountOnly, "count", false, "Retrieve number of entries for table(s)")
 	f.BoolVar(&cfg.UnionCols, "union-cols", false, "Determine how many columns the vulnerable query returns (UNION attack step 1)")
 	f.IntVar(&cfg.UnionColsMax, "union-cols-max", union.DefaultMaxColumns, "Highest column count --union-cols will probe")
+	f.BoolVar(&cfg.UnionChar, "union-char", false, "Find which columns carry string data (UNION attack step 2; implies --union-cols)")
+	f.StringVar(&cfg.UnionValue, "union-value", "", "String --union-char places in each column (default: a random token)")
 	f.StringVarP(&cfg.DB, "db", "D", "", "DBMS database to enumerate")
 	f.StringVarP(&cfg.Table, "table", "T", "", "DBMS database table to enumerate")
 	f.StringVarP(&cfg.Columns, "col", "C", "", "DBMS database table column(s) to enumerate")

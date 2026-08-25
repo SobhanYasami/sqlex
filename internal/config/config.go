@@ -122,11 +122,16 @@ type Config struct {
 	// first step of a UNION attack.
 	UnionCols    bool
 	UnionColsMax int
-	DB           string
-	Table        string
-	Columns      string
-	StartLimit   int
-	StopLimit    int
+	// UnionChar finds which of those columns can carry a string back out —
+	// the second step. UnionValue pins the string to a specific value when
+	// something outside the tool has to recognise it.
+	UnionChar  bool
+	UnionValue string
+	DB         string
+	Table      string
+	Columns    string
+	StartLimit int
+	StopLimit  int
 }
 
 func DefaultConfig() *Config {

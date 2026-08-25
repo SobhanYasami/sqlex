@@ -2,7 +2,7 @@
 
 Labs 01-19 were solved with `sqlex` against a local target whose database contents
 were known in advance, so each claim can be checked against ground truth rather
-than taken on trust. Labs 20 and 21 are live PortSwigger Web Security Academy
+than taken on trust. Labs 20-22 are live PortSwigger Web Security Academy
 targets with randomised schemas, where the ground truth is instead a hand-driven
 UNION attack reading the same rows through a different technique. Full stdout for
 every run is in `transcripts/`, one file per lab, captured verbatim from a single
@@ -16,7 +16,8 @@ Solving them surfaced 22 defects in sqlex, several of which silently produced
 [FIXES.md](FIXES.md); the fixes are in the tree. Defects 1-17 were found on the
 local labs and every transcript was regenerated after fixing them; 18-20 were
 found on LAB-20 and 21-22 on LAB-21, and the local labs were re-run afterwards to
-confirm they still produce the output stored here.
+confirm they still produce the output stored here. LAB-22 surfaced no new defects;
+it added the second half of the UNION preparation instead.
 
 ## Running the labs yourself
 
@@ -66,6 +67,7 @@ every request — useful for seeing exactly what went on the wire.
 | 19 | Session resumption | `--flush-session`, warm-run cost | [writeups/LAB-19.md](writeups/LAB-19.md) |
 | 20 | PortSwigger Academy (Oracle) | live remote target, reflected payload, blind dump of the credential table | [writeups/LAB-20.md](writeups/LAB-20.md) |
 | 21 | PortSwigger Academy (PostgreSQL) | live remote target, `--union-cols` column count, boolean fingerprint through a reflected page | [writeups/LAB-21.md](writeups/LAB-21.md) |
+| 22 | PortSwigger Academy (PostgreSQL) | live remote target, `--union-char` text-column search, lab solved by the tool outright | [writeups/LAB-22.md](writeups/LAB-22.md) |
 
 ## Not covered
 
@@ -75,13 +77,14 @@ exercised — treat it as untested. Oracle was untested until LAB-20, which now
 covers it end to end (fingerprint, `all_tables`/`all_tab_columns` enumeration,
 `ROWNUM` pagination, dump) against a real Oracle 11g XE.
 
-**The rest of the PortSwigger Academy.** Only the two labs in LAB-20 and LAB-21
-were attempted. Labs whose flow needs a browser session were not.
+**The rest of the PortSwigger Academy.** Only the three labs in LAB-20, LAB-21 and
+LAB-22 were attempted. Labs whose flow needs a browser session were not.
 
 **UNION as an extraction technique.** `--union-cols` (LAB-21) finds the column
-count and hands back the padded payload, which is the first step of a UNION
-attack; reading rows through that payload is still a manual step. `-t` remains
-`B`/`E`/`T`/`O` and every value `sqlex` extracts comes out by inference.
+count and `--union-char` (LAB-22) finds a column that carries a string, which are
+the first two steps of a UNION attack; reading *rows* through the resulting
+payload is still a manual step. `-t` remains `B`/`E`/`T`/`O` and every value
+`sqlex` extracts comes out by inference.
 
 **Out-of-band (`-t O`).** Not exercised; it needs an external interactsh
 callback, which is a network dependency the rest of the suite deliberately avoids.
