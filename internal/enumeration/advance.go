@@ -208,6 +208,37 @@ func (e *Enumerator) FetchColumns(
 	return EnumResult{OK: len(results) > 0, Result: results}, nil
 }
 
+// CountRecords returns the number of rows in a table. --count advertised this
+// but nothing implemented it, so the flag ran the enumeration gate and then
+// printed nothing at all.
+func (e *Enumerator) CountRecords(
+	ctx context.Context,
+	cfg *config.Config,
+	rs *config.RunState,
+	client *request.Client,
+	base, attack01 *request.HTTPResponse,
+	headers http.Header,
+	param request.Parameter,
+	injectionType, vector, vectorType, sessionPath string,
+	database, table string,
+) (int, error) {
+	backend := rs.GetBackend()
+	ectx := baseEctx(cfg, rs, base, attack01, headers, param, injectionType, vector, vectorType, sessionPath)
+	countPLs := substituteDBTable(payloads.RecsCountPL[backend], backend, database, table)
+	if len(countPLs) == 0 {
+		return 0, fmt.Errorf("no record-count payloads for backend %s", backend)
+	}
+	res, err := e.extractor.FetchCharacters(ctx, cfg, rs, client, ectx, countPLs,
+		fmt.Sprintf("recs_count_%s_%s", database, table), false)
+	if err != nil {
+		return 0, err
+	}
+	if !res.OK || !isDigit(res.Result) {
+		return 0, fmt.Errorf("could not retrieve entry count for %s.%s", database, table)
+	}
+	return strconv.Atoi(strings.TrimSpace(res.Result))
+}
+
 // DumpTable dumps all records for given columns from a table.
 // Returns slice of rows, each row is a map[column]value.
 func (e *Enumerator) DumpTable(

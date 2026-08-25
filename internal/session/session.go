@@ -38,7 +38,13 @@ type PayloadRecord struct {
 	String        string
 	NotString     string
 	Attack01      string
+	Attack00      string
 	Cases         string
+	// Prefix and Suffix are the break-out and comment that wrapped the
+	// confirmed vector. A resumed run needs them to build any payload that is
+	// not an inference template — a UNION probe, for instance.
+	Prefix string
+	Suffix string
 }
 
 // StorageRecord maps to a storage row.
@@ -115,8 +121,16 @@ func (s *Session) Init(path string) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(schemaDDL)
-	return err
+	if _, err = db.Exec(schemaDDL); err != nil {
+		return err
+	}
+	// Session files written before attack00 existed are still resumable; the
+	// ALTER fails harmlessly once the column is there.
+	_, _ = db.Exec(sqlAddAttack00)
+	// Same for prefix/suffix, added when UNION column counting landed.
+	_, _ = db.Exec(sqlAddPrefix)
+	_, _ = db.Exec(sqlAddSuffix)
+	return nil
 }
 
 // SavePayload inserts an injection fingerprint into tbl_payload.
@@ -128,7 +142,8 @@ func (s *Session) SavePayload(path string, r PayloadRecord) (int64, error) {
 	res, err := db.Exec(sqlInsertPayload,
 		r.Title, r.Attempts, r.Payload, r.Vector, r.Backend,
 		r.Parameter, r.InjectionType, r.PayloadType, r.Endpoint,
-		r.ParameterType, r.String, r.NotString, r.Attack01, r.Cases,
+		r.ParameterType, r.String, r.NotString, r.Attack01, r.Attack00, r.Cases,
+		r.Prefix, r.Suffix,
 	)
 	if err != nil {
 		return 0, err
@@ -147,7 +162,7 @@ func (s *Session) FetchPayload(path string) (*PayloadRecord, error) {
 	err = row.Scan(&r.ID, &r.Title, &r.Attempts, &r.Payload, &r.Vector,
 		&r.Backend, &r.Parameter, &r.InjectionType, &r.PayloadType,
 		&r.Endpoint, &r.ParameterType, &r.String, &r.NotString,
-		&r.Attack01, &r.Cases)
+		&r.Attack01, &r.Attack00, &r.Cases, &r.Prefix, &r.Suffix)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

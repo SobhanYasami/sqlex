@@ -143,6 +143,8 @@ func checkOOB(
 				Title:          v.payload.Title,
 				Vector:         v.payload.Vector,
 				PreparedVector: vector,
+				Prefix:         v.prefix + " ",
+				Suffix:         " " + v.suffix,
 				Payload:        v.rendered,
 				Base:           base,
 				Vectors:        map[string]string{"oob_vector": vector},

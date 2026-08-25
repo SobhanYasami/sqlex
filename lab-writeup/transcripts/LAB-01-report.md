@@ -14,7 +14,7 @@ The `id` GET parameter of `http://127.0.0.1:8000/mysql/product?id=1` is vulnerab
 1. Send the request with a **true** condition injected:
 
 ```bash
-curl -sS -k -i 'http://127.0.0.1:8000/mysql/product?id=1%20AND%2003756%3D3756'
+curl -sS -k -i 'http://127.0.0.1:8000/mysql/product?id=1%20AND%2007822%3D7822'
 ```
 
 2. Send the identical request with a **false** condition — one bit of the injected expression flipped, everything else unchanged:
@@ -28,7 +28,7 @@ curl -sS -k -i 'http://127.0.0.1:8000/mysql/product?id=1%20AND%201%3D2'
 4. The injected expression is:
 
 ```sql
- AND 03756=3756
+ AND 07822=7822
 ```
 
 5. Observed evidence: true/false pair differentiated by Content Length, Page Ratio; 5 independent arithmetic conditions reproduced the split

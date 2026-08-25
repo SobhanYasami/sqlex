@@ -118,11 +118,15 @@ type Config struct {
 	GetColumns  bool
 	Dump        bool
 	CountOnly   bool
-	DB          string
-	Table       string
-	Columns     string
-	StartLimit  int
-	StopLimit   int
+	// UnionCols probes how many columns the vulnerable SELECT returns — the
+	// first step of a UNION attack.
+	UnionCols    bool
+	UnionColsMax int
+	DB           string
+	Table        string
+	Columns      string
+	StartLimit   int
+	StopLimit    int
 }
 
 func DefaultConfig() *Config {
@@ -147,7 +151,8 @@ type RunState struct {
 	Backend         string
 	Vectors         map[string]string // "boolean_vector","error_vector","time_vector"
 	Base            interface{}       // *request.HTTPResponse — interface to avoid import cycle
-	Attack01        interface{}       // *request.HTTPResponse
+	Attack01        interface{}       // *request.HTTPResponse — known-false page
+	Attack00        interface{}       // *request.HTTPResponse — known-true page
 	ReqCounter      atomic.Int64
 	InjCounter      atomic.Int64
 	ReadTOCounter   atomic.Int64
@@ -246,4 +251,21 @@ func (rs *RunState) GetBase() interface{} {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
 	return rs.Base
+}
+
+// SetBooleanRefs records the true/false reference pages produced by boolean
+// detection so inference can classify later responses against both of them.
+func (rs *RunState) SetBooleanRefs(attackTrue, attackFalse interface{}) {
+	rs.mu.Lock()
+	rs.Attack00 = attackTrue
+	rs.Attack01 = attackFalse
+	rs.mu.Unlock()
+}
+
+// GetBooleanRefs returns the true/false reference pages, either of which may
+// be nil when detection did not produce one.
+func (rs *RunState) GetBooleanRefs() (attackTrue, attackFalse interface{}) {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	return rs.Attack00, rs.Attack01
 }

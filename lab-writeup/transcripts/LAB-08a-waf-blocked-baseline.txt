@@ -2,3 +2,11 @@ $ sqlex -u 'http://127.0.0.1:8000/mysql/waf?id=1' -t B -b --flush-session --skip
 
 [INFO] testing 'GET' parameter 'id'
 [THROTTLE] 3 consecutive blocked responses (HTTP 403) — backing off to 2s; consider --tamper or --stealth
+[WARNING] parameter 'id' does not appear to be injectable
+
+[CRITICAL] no injectable parameters found
+
+[STATS] 14 requests in 182.0s | 12 blocked
+[ABORTED] 12 consecutive blocked responses (last HTTP 403) — stop and change source IP or tamper chain before continuing
+
+[exit=2] [wall=182.0s]

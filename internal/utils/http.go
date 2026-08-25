@@ -269,6 +269,8 @@ func StripPayloadEcho(body, payload string) string {
 		URLDecode(payload),
 		html.EscapeString(payload),
 		html.EscapeString(URLDecode(payload)),
+		escapeNamed(payload),
+		escapeNamed(URLDecode(payload)),
 	} {
 		if variant != "" {
 			out = strings.ReplaceAll(out, variant, " ")
@@ -276,6 +278,22 @@ func StripPayloadEcho(body, payload string) string {
 	}
 	return out
 }
+
+// namedEntities is the escaping most template engines emit. Go's
+// html.EscapeString writes the numeric forms (&#39;, &#34;) instead, so a
+// payload echoed by a Jinja/Twig/ERB-style template does not match any variant
+// html.EscapeString produces -- and an echo that is not stripped is an echo
+// that gets compared, which is how a reflected payload ends up counted as a
+// difference between two pages that are otherwise identical.
+var namedEntities = strings.NewReplacer(
+	"&", "&amp;",
+	"'", "&apos;",
+	"\"", "&quot;",
+	"<", "&lt;",
+	">", "&gt;",
+)
+
+func escapeNamed(s string) string { return namedEntities.Replace(s) }
 
 // SearchPossibleDBMSErrors scans an HTTP response body for known SQL error patterns.
 // Returns the first matching DBMS name, or empty string.
@@ -314,8 +332,12 @@ func SearchRegex(patterns []string, content string) string {
 				// Trim only the payload's own wrapper characters. Stripping
 				// every "(" and "~" would corrupt real data -- a PostgreSQL
 				// banner reads "compiled by gcc (Alpine 15.2.0)".
-				v = strings.TrimLeft(v, "(~")
-				v = strings.TrimRight(v, "~")
+				// The payload wraps the value in its own delimiters -- a "~"
+				// marker and, for the CONCAT_WS payloads, the 0x28 "(" used as
+				// the separator. Trim those from the ends only: stripping every
+				// "(" would corrupt real data, e.g. a PostgreSQL banner reads
+				// "compiled by gcc (Alpine 15.2.0)".
+				v = strings.Trim(v, "(~")
 				v = regexp.MustCompile(`\s+`).ReplaceAllString(v, " ")
 				v = strings.TrimSpace(v)
 				if v == "" {
@@ -369,23 +391,94 @@ func LooksBlocked(status int, body string) bool {
 // change" instead of "did it change into the TRUE page" is how a scanner ends
 // up reporting PostgreSQL for a MySQL back end.
 func SameResponse(candidate, reference, other *request.HTTPResponse, textOnly bool) bool {
+	return SameResponseEcho(candidate, reference, other, textOnly, "", "", "")
+}
+
+// SameResponseEcho is SameResponse for targets that echo the injected value
+// back into the page. Each response is normalised with its *own* payload
+// removed, so the comparison sees the page the query produced rather than the
+// payload that produced it.
+//
+// Without this, similarity is measured between pages that differ by the
+// payload text as well as by the data, and on a small page the payload is a
+// large fraction of it: a 660-character page carrying a 40-character probe
+// scores about 0.97 against a page carrying a 23-character one. That is under
+// the 0.98 floor below, so every DBMS probe is rejected, fingerprinting
+// returns nothing, and a boolean finding that was already differentially
+// confirmed is thrown away as a false positive.
+func SameResponseEcho(
+	candidate, reference, other *request.HTTPResponse,
+	textOnly bool,
+	candPayload, refPayload, otherPayload string,
+) bool {
 	if candidate == nil || reference == nil || other == nil {
 		return false
 	}
 	if candidate.StatusCode != reference.StatusCode {
 		return false
 	}
-	norm := func(r *request.HTTPResponse) string {
+	norm := func(r *request.HTTPResponse, payload string) string {
+		body := r.Text
 		if textOnly {
-			return FilterHTML(r.FilteredText, true)
+			body = r.FilteredText
 		}
-		return FilterHTML(r.Text, true)
+		return FilterHTML(StripPayloadEcho(body, payload), true)
 	}
-	c, ref, oth := norm(candidate), norm(reference), norm(other)
+	c := norm(candidate, candPayload)
+	ref := norm(reference, refPayload)
+	oth := norm(other, otherPayload)
 	toRef := SequenceRatio(c, ref)
 	toOther := SequenceRatio(c, oth)
 	// Near-identical to the reference, and closer to it than to the opposite
 	// page. The 0.98 floor tolerates per-request noise (timestamps, CSRF
 	// tokens) without tolerating a different page.
 	return toRef >= 0.98 && toRef > toOther
+}
+
+// BooleanDecide classifies a response by which of the two known reference
+// pages it resembles more closely.
+//
+// The "Page Ratio" case in CheckBooleanResponses only asks whether the true
+// and false pages differ from the base page by different amounts. That is a
+// sound *detection* test but a useless *inference* test: on a target that
+// reflects the injected payload back into the response, every payload produces
+// a slightly different page, so the strict inequality holds for every request
+// and every inference answer comes back true. Deciding by nearest reference
+// instead is stable under reflection — the reflected fragment is small next to
+// the structural difference between a true page and a false page — and it is
+// direction-agnostic, so it works for OR-based vectors (where the *false* page
+// is the one that matches the base) as well as AND-based ones.
+//
+// ok is false when the two references are not themselves separable, or when
+// the response is equidistant from both; callers should fall back to the
+// detection-time comparison in that case.
+func BooleanDecide(trueRef, falseRef, resp *request.HTTPResponse, textOnly bool) (hit bool, ok bool) {
+	if trueRef == nil || falseRef == nil || resp == nil {
+		return false, false
+	}
+	page := func(r *request.HTTPResponse) string {
+		if textOnly {
+			return FilterHTML(r.FilteredText, true)
+		}
+		return r.Text
+	}
+	// A response the WAF blocked resembles neither reference in any meaningful
+	// way; scoring it against them would call the nearer one an answer. Leave
+	// those to the detection comparison, which refuses on a 403.
+	if resp.StatusCode != trueRef.StatusCode && resp.StatusCode != falseRef.StatusCode {
+		return false, false
+	}
+	wt, wf, wr := page(trueRef), page(falseRef), page(resp)
+	if wt == "" || wf == "" || wr == "" {
+		return false, false
+	}
+	if SequenceRatio(wt, wf) >= 0.99 {
+		return false, false // references indistinguishable
+	}
+	rt := SequenceRatio(wr, wt)
+	rf := SequenceRatio(wr, wf)
+	if rt == rf {
+		return false, false
+	}
+	return rt > rf, true
 }

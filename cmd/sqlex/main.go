@@ -12,6 +12,7 @@ import (
 	"github.com/SobhanYasami/sqlex/internal/config"
 	"github.com/SobhanYasami/sqlex/internal/engine"
 	"github.com/SobhanYasami/sqlex/internal/tamper"
+	"github.com/SobhanYasami/sqlex/internal/union"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )
@@ -102,11 +103,53 @@ func rootCmd() *cobra.Command {
 				}
 			}
 
+			// A saved Burp/ZAP request supplies target, body and headers.
+			if cfg.RequestFile != "" {
+				if err := loadRequestFile(cfg, cfg.RequestFile); err != nil {
+					return err
+				}
+			}
+
 			// Signal context for graceful Ctrl-C
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
 			engine.Version = version
+
+			// Bulk mode scans each target in turn and reports a per-target
+			// verdict; the process exit code reflects the whole batch.
+			if cfg.BulkFile != "" {
+				targets, err := loadBulkTargets(cfg.BulkFile)
+				if err != nil {
+					return err
+				}
+				anyFound := false
+				for i, target := range targets {
+					fmt.Fprintf(color.Output, "\n[INFO] target %d/%d: %s\n", i+1, len(targets), target)
+					sub := *cfg
+					sub.URL = target
+					eng, err := engine.New(&sub)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "[ERROR] %s: %v\n", target, err)
+						continue
+					}
+					if err := eng.Run(ctx); err != nil {
+						if ctx.Err() != nil {
+							return err
+						}
+						fmt.Fprintf(os.Stderr, "[ERROR] %s: %v\n", target, err)
+						continue
+					}
+					if eng.Found {
+						anyFound = true
+					}
+				}
+				if !anyFound {
+					os.Exit(2)
+				}
+				return nil
+			}
+
 			eng, err := engine.New(cfg)
 			if err != nil {
 				return fmt.Errorf("init: %w", err)
@@ -176,6 +219,8 @@ func rootCmd() *cobra.Command {
 	f.BoolVar(&cfg.GetColumns, "columns", false, "Enumerate DBMS database table columns")
 	f.BoolVar(&cfg.Dump, "dump", false, "Dump DBMS database table entries")
 	f.BoolVar(&cfg.CountOnly, "count", false, "Retrieve number of entries for table(s)")
+	f.BoolVar(&cfg.UnionCols, "union-cols", false, "Determine how many columns the vulnerable query returns (UNION attack step 1)")
+	f.IntVar(&cfg.UnionColsMax, "union-cols-max", union.DefaultMaxColumns, "Highest column count --union-cols will probe")
 	f.StringVarP(&cfg.DB, "db", "D", "", "DBMS database to enumerate")
 	f.StringVarP(&cfg.Table, "table", "T", "", "DBMS database table to enumerate")
 	f.StringVarP(&cfg.Columns, "col", "C", "", "DBMS database table column(s) to enumerate")

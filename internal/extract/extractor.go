@@ -54,7 +54,7 @@ type SearchOperator func(
 	rs *config.RunState,
 	client *request.Client,
 	ectx ExtractionCtx,
-	payload string,   // DATA_EXTRACTION_PAYLOADS entry
+	payload string, // DATA_EXTRACTION_PAYLOADS entry
 	queryable string, // the SQL expression to extract
 	pos, min, max int,
 ) (rune, error)
@@ -63,7 +63,7 @@ type SearchOperator func(
 type OperatorType int
 
 const (
-	OpBinary  OperatorType = iota
+	OpBinary OperatorType = iota
 	OpBetween
 	OpIn
 	OpLinear
@@ -151,24 +151,17 @@ func (e *GhauriExtractor) CheckOperator(
 		if err != nil {
 			continue
 		}
-		hit := false
-		if ectx.VectorType == "boolean_vector" && ectx.Attack01 != nil {
-			br := utils.CheckBooleanResponses(
-				ectx.Base, resp, ectx.Attack01,
-				ectx.Code, ectx.MatchString, ectx.NotString, ectx.TextOnly,
-				&rs.MatchRatio, rs.BoolCheckOnCT,
-				nil, nil, &rs.MatchRatioCheck, rs.Cases,
-			)
-			hit = br.Vulnerable
-		} else if ectx.VectorType == "time_vector" {
-			hit = resp.ResponseTime >= float64(cfg.TimeSec.Seconds())
-		}
-		if hit {
+		if evalHit(ectx, rs, resp, cfg) {
 			return p.op, nil
 		}
 	}
 	return OpBinary, fmt.Errorf("no working operator found")
 }
+
+// maxLengthDigits bounds the digit-count probe in FetchLength: a result of up
+// to 9999 characters can be measured. Each extra digit costs one request only
+// on values long enough to need it.
+const maxLengthDigits = 4
 
 // FetchLength extracts the length of a SQL expression result.
 func (e *GhauriExtractor) FetchLength(
@@ -181,10 +174,17 @@ func (e *GhauriExtractor) FetchLength(
 	queryable string,
 	op OperatorType,
 ) (int, error) {
-	// First determine number of digits in length (NOC)
+	// First determine number of digits in length (NOC).
+	//
+	// Probing only one and two digits caps every readable value at 99
+	// characters, and the old fallback of "assume one digit" turned that cap
+	// into silent corruption rather than a failure: PostgreSQL's version()
+	// banner is 113 characters, its length reads as the single digit '1', and
+	// the tool reports the banner as "P". Probe up to maxLengthDigits, and say
+	// so when none of them matches instead of inventing a length.
 	nocPL := payloads.NOCPayloads[ectx.Backend]
-	noc := 1
-	for digit := 1; digit <= 2; digit++ {
+	noc := 0
+	for digit := 1; digit <= maxLengthDigits; digit++ {
 		probe := payloads.RenderNOCProbe(nocPL, queryable, digit)
 		expr := strings.ReplaceAll(strings.ReplaceAll(ectx.Vector, "[INFERENCE]", probe), "[SLEEPTIME]", fmt.Sprintf("%d", int(cfg.TimeSec.Seconds())))
 		resp, err := inject.Expression(ctx, cfg, rs, client, injectCtx(ectx), expr, false)
@@ -196,6 +196,9 @@ func (e *GhauriExtractor) FetchLength(
 			noc = digit
 			break
 		}
+	}
+	if noc == 0 {
+		return 0, fmt.Errorf("could not determine how many digits the result length has (probed 1-%d)", maxLengthDigits)
 	}
 
 	// Extract each digit of the length
@@ -218,7 +221,9 @@ func (e *GhauriExtractor) FetchLength(
 	return length, nil
 }
 
-// FetchNOC returns the number of characters in the length string (1 or 2 digits).
+// FetchNOC returns the number of digits in the length of the result, or 1 when
+// no digit count matched. Callers use it as a "does this payload work at all"
+// probe, which is why it falls back rather than failing.
 func (e *GhauriExtractor) FetchNOC(
 	ctx context.Context,
 	cfg *config.Config,
@@ -245,6 +250,19 @@ func (e *GhauriExtractor) FetchNOC(
 // evalHit checks whether a response indicates a "true" condition.
 func evalHit(ectx ExtractionCtx, rs *config.RunState, resp *request.HTTPResponse, cfg *config.Config) bool {
 	if ectx.VectorType == "boolean_vector" && ectx.Attack01 != nil {
+		// When detection settled on the page-ratio case there is no literal
+		// marker to look for, and re-running the detection comparison per
+		// request answers the wrong question (see utils.BooleanDecide).
+		// Classify against the two reference pages instead.
+		if usesPageRatio(rs.Cases) && ectx.MatchString == "" && ectx.NotString == "" && ectx.Code == 0 {
+			if trueRef, _ := rs.GetBooleanRefs(); trueRef != nil {
+				if ref, ok := trueRef.(*request.HTTPResponse); ok {
+					if hit, decided := utils.BooleanDecide(ref, ectx.Attack01, resp, ectx.TextOnly); decided {
+						return hit
+					}
+				}
+			}
+		}
 		var boolCTT, boolCTF int64
 		br := utils.CheckBooleanResponses(
 			ectx.Base, resp, ectx.Attack01,
@@ -258,6 +276,14 @@ func evalHit(ectx ExtractionCtx, rs *config.RunState, resp *request.HTTPResponse
 		return resp.ResponseTime >= cfg.TimeSec.Seconds()
 	}
 	return false
+}
+
+// usesPageRatio reports whether page similarity is the *only* thing separating
+// a true response from a false one. When detection also found a content-length
+// or status-code split, that split is the sharper test and the original
+// comparison keeps deciding.
+func usesPageRatio(cases []string) bool {
+	return len(cases) == 1 && strings.EqualFold(strings.TrimSpace(cases[0]), "Page Ratio")
 }
 
 // extractCharAt extracts one character at position pos using the given operator.

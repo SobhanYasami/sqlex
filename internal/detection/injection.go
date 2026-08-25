@@ -20,21 +20,27 @@ import (
 
 // InjectionResult is returned when a vulnerability is confirmed.
 type InjectionResult struct {
-	Vulnerable         bool
-	URL                string
-	Data               string
-	Parameter          request.Parameter
-	Backend            string
-	InjectionType      string
-	PayloadType        string
-	Title              string
-	Vector             string
-	PreparedVector     string
+	Vulnerable     bool
+	URL            string
+	Data           string
+	Parameter      request.Parameter
+	Backend        string
+	InjectionType  string
+	PayloadType    string
+	Title          string
+	Vector         string
+	PreparedVector string
+	// Prefix and Suffix are the break-out and comment that wrapped the
+	// vector, kept separately so a caller can wrap something other than an
+	// inference template in the same escape — a UNION probe, for instance.
+	Prefix             string
+	Suffix             string
 	Payload            string
 	MatchString        string
 	NotString          string
 	IsString           bool
 	BooleanFalseAttack *request.HTTPResponse
+	BooleanTrueAttack  *request.HTTPResponse
 	Base               *request.HTTPResponse
 	Vectors            map[string]string
 	Cases              []string
@@ -191,6 +197,13 @@ func checkSession(
 			attack01 = &a
 		}
 	}
+	var attack00 *request.HTTPResponse
+	if rec.Attack00 != "" {
+		var a request.HTTPResponse
+		if json.Unmarshal([]byte(rec.Attack00), &a) == nil {
+			attack00 = &a
+		}
+	}
 	cases := []string{}
 	if rec.Cases != "" {
 		cases = utils.SplitCaseList(rec.Cases)
@@ -205,13 +218,21 @@ func checkSession(
 		Title:              rec.Title,
 		Vector:             rec.Vector,
 		PreparedVector:     rec.Vector,
+		Prefix:             rec.Prefix,
+		Suffix:             rec.Suffix,
 		Payload:            rec.Payload,
 		MatchString:        rec.String,
 		NotString:          rec.NotString,
 		BooleanFalseAttack: attack01,
+		BooleanTrueAttack:  attack00,
 		Base:               base,
 		Vectors:            vectors,
 		Cases:              cases,
+		// Only a differentially confirmed finding is ever written to the
+		// session, so a resumed one is confirmed too; without this the report
+		// of a warm run downgraded itself to "tentative".
+		Confidence: "confirmed",
+		Evidence:   "resumed from session: true/false split recorded at detection time",
 	}
 }
 
@@ -282,12 +303,28 @@ func checkBooleanBased(
 				&rs.MatchRatio, rs.BoolCheckOnCT,
 				&boolCTT, &boolCTF, &rs.MatchRatioCheck, rs.Cases,
 			)
+			// -v 3 narrates the boolean phase. Without it a target that is
+			// plainly injectable by hand but falls through every payload here
+			// gives no clue which of the three gates -- split, confirmation,
+			// fingerprint -- rejected it.
+			trace := func(stage, detail string) {
+				if cfg.Verbose >= 3 {
+					fmt.Fprintf(os.Stderr, "  [BOOL] %-42s %-12s %s\n",
+						truncate(exprTrue, 42), stage, detail)
+				}
+			}
+
 			if !br.Vulnerable {
+				trace("no-split", fmt.Sprintf("true=%d/%dB false=%d/%dB",
+					attackTrue.StatusCode, len(attackTrue.Text),
+					attackFalse.StatusCode, len(attackFalse.Text)))
 				continue
 			}
+			trace("split", br.Case)
 
 			// Confirm
 			if !confirmBoolean(ctx, cfg, rs, client, ictx, base, ep, attackTrue, entry, br) {
+				trace("unconfirmed", "arithmetic control conditions did not reproduce the split")
 				continue
 			}
 
@@ -297,9 +334,10 @@ func checkBooleanBased(
 				backend = cfg.DBMS
 			}
 			if backend == "" {
-				backend = fingerprint(ctx, cfg, rs, client, ictx, base, attackTrue, attackFalse, entry.Vector, ep)
+				backend = fingerprint(ctx, cfg, rs, client, ictx, base, attackTrue, attackFalse, entry.Vector, ep, exprTrue, exprFalse)
 			}
 			if backend == "" {
+				trace("unfingerprinted", "no DBMS probe rendered both the true and the false page")
 				continue // false positive
 			}
 
@@ -316,11 +354,14 @@ func checkBooleanBased(
 				Title:              entry.Title,
 				Vector:             entry.Vector,
 				PreparedVector:     vector,
+				Prefix:             ep.prefix,
+				Suffix:             ep.suffix,
 				Payload:            exprTrue,
 				MatchString:        br.String,
 				NotString:          br.NotString,
 				IsString:           br.String != "",
 				BooleanFalseAttack: attackFalse,
+				BooleanTrueAttack:  attackTrue,
 				Base:               base,
 				Vectors:            vectors,
 				Cases:              utils.SplitCaseList(br.Case),
@@ -421,6 +462,8 @@ func checkTimeBased(
 				Title:          entry.Title,
 				Vector:         entry.Vector,
 				PreparedVector: vector,
+				Prefix:         ep.prefix,
+				Suffix:         ep.suffix,
 				Payload:        expr,
 				Base:           base,
 				Vectors:        vectors,
@@ -512,6 +555,8 @@ func checkErrorBased(
 				Title:          entry.Title,
 				Vector:         entry.Vector,
 				PreparedVector: vector,
+				Prefix:         ep.prefix,
+				Suffix:         ep.suffix,
 				Payload:        ep.str,
 				Base:           base,
 				Vectors:        vectors,
@@ -602,17 +647,21 @@ func fingerprint(
 	ictx inject.InjectCtx,
 	base, attackTrue, attackFalse *request.HTTPResponse,
 	vector string, ep expandedPayload,
+	exprTrue, exprFalse string,
 ) string {
 	fullVector := ep.prefix + vector + ep.suffix
-	fire := func(expr string) *request.HTTPResponse {
+	// fire returns the response together with the payload that produced it,
+	// because the comparison below has to remove each page's own echo before
+	// it can compare the pages.
+	fire := func(expr string) (*request.HTTPResponse, string) {
 		probe := strings.ReplaceAll(fullVector, "[INFERENCE]", expr)
 		probe = strings.ReplaceAll(probe, "[SLEEPTIME]", fmt.Sprintf("%d", int(cfg.TimeSec.Seconds())))
 		probe = strings.ReplaceAll(probe, "[ORIGVALUE]", strings.ReplaceAll(ictx.Parameter.Value, "*", ""))
 		resp, err := inject.Expression(ctx, cfg, rs, client, ictx, probe, false)
 		if err != nil {
-			return nil
+			return nil, probe
 		}
-		return resp
+		return resp, probe
 	}
 
 	for _, p := range dbmsProbes {
@@ -621,12 +670,14 @@ func fingerprint(
 			return ""
 		default:
 		}
-		positive := fire(p.expr)
-		if !utils.SameResponse(positive, attackTrue, attackFalse, rs.TextOnly) {
+		positive, posPayload := fire(p.expr)
+		if !utils.SameResponseEcho(positive, attackTrue, attackFalse, rs.TextOnly,
+			posPayload, exprTrue, exprFalse) {
 			continue
 		}
-		negative := fire("NOT (" + p.expr + ")")
-		if !utils.SameResponse(negative, attackFalse, attackTrue, rs.TextOnly) {
+		negative, negPayload := fire("NOT (" + p.expr + ")")
+		if !utils.SameResponseEcho(negative, attackFalse, attackTrue, rs.TextOnly,
+			negPayload, exprFalse, exprTrue) {
 			continue
 		}
 		return p.name
@@ -719,6 +770,11 @@ func storePayload(
 		b, _ := json.Marshal(res.BooleanFalseAttack)
 		attack01JSON = string(b)
 	}
+	attack00JSON := ""
+	if res.BooleanTrueAttack != nil {
+		b, _ := json.Marshal(res.BooleanTrueAttack)
+		attack00JSON = string(b)
+	}
 	endpoint := base.Path
 	casesStr := strings.Join(res.Cases, ",")
 	_, _ = sess.SavePayload(sessionPath, session.PayloadRecord{
@@ -734,6 +790,20 @@ func storePayload(
 		String:        res.MatchString,
 		NotString:     res.NotString,
 		Attack01:      attack01JSON,
+		Attack00:      attack00JSON,
 		Cases:         casesStr,
+		Prefix:        res.Prefix,
+		Suffix:        res.Suffix,
 	})
+}
+
+// truncate shortens a payload for single-line trace output.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	if n <= 1 {
+		return s[:n]
+	}
+	return s[:n-1] + "…"
 }

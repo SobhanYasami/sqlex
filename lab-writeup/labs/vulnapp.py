@@ -21,7 +21,7 @@ exactly one capability at a time.
 """
 import re, sys, json, os, urllib.parse
 import pymysql, psycopg
-from flask import Flask, request, Response, make_response
+from flask import Flask, request, Response
 
 app = Flask(__name__)
 

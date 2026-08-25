@@ -135,3 +135,49 @@ func TestAllTampersSurvive(t *testing.T) {
 		}
 	}
 }
+
+// A payload is spliced into a value the application already quoted, so a
+// leading quote breaks *out* of that literal -- the SQL after it is code and
+// must still be tampered. Getting this backwards silently disables every
+// tamper for quoted contexts and sends the raw payload to the WAF.
+func TestTampersApplyAfterBreakoutQuote(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"space2comment", "' AND 1=1", "'/**/AND/**/1=1"},
+		{"space2comment", `") AND 1=1`, `")/**/AND/**/1=1`},
+	} {
+		if got := apply(t, tc.name, tc.in); got != tc.want {
+			t.Errorf("%s(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+	if got := apply(t, "versionedmorekeywords", "' AND 1=1"); !strings.Contains(got, "/*!50000AND*/") {
+		t.Errorf("keyword after breakout quote not tampered: %q", got)
+	}
+}
+
+// MySQL only treats "--" as a comment when real whitespace follows it, so a
+// space tamper must not rewrite that space -- doing so revives the commented
+// out tail as SQL.
+func TestSpaceTampersKeepCommentIntroducer(t *testing.T) {
+	got := apply(t, "space2comment", " AND 1=1-- wXyW")
+	if !strings.HasSuffix(got, "-- wXyW") {
+		t.Fatalf("comment introducer rewritten: %q", got)
+	}
+	if !strings.Contains(got, "/**/AND/**/") {
+		t.Fatalf("payload body not tampered: %q", got)
+	}
+}
+
+// MySQL resolves a builtin only when nothing separates the name from its
+// parenthesis, so a version comment has to swallow the "(" -- otherwise
+// MID(...) becomes a call to a user-defined function and the query errors.
+func TestVersionedKeywordsKeepFunctionCallsIntact(t *testing.T) {
+	for _, name := range []string{"versionedkeywords", "versionedmorekeywords"} {
+		got := apply(t, name, "ORD(MID(DATABASE(),1,1))")
+		if strings.Contains(got, "*/(") {
+			t.Errorf("%s left a separator before the call parenthesis: %q", name, got)
+		}
+		if !strings.Contains(got, "MID(*/") {
+			t.Errorf("%s did not fold the parenthesis into the comment: %q", name, got)
+		}
+	}
+}
