@@ -282,8 +282,8 @@ func (e *Enumerator) DumpTable(
 	for offset := start; offset < effectiveStop; offset++ {
 		row := make(map[string]string, len(columns))
 		for _, col := range columns {
-			pl := buildDumpPayload(dumpPLs, backend, database, table, col, columns, offset)
-			res, err := e.extractor.FetchCharacters(ctx, cfg, rs, client, ectx, []string{pl},
+			pls := buildDumpPayloads(dumpPLs, backend, database, table, col, columns, offset)
+			res, err := e.extractor.FetchCharacters(ctx, cfg, rs, client, ectx, pls,
 				fmt.Sprintf("dump_%s_%s_%s_%d", database, table, col, offset), false)
 			if err != nil || !res.OK {
 				row[col] = "NULL"
@@ -468,14 +468,29 @@ func applyRowOrder(pl, backend string, columns []string) string {
 	return pl
 }
 
-func buildDumpPayload(pls []string, backend, database, table, column string, columns []string, offset int) string {
+// buildDumpPayloads renders the row-dump query for one column, ordered form
+// first and unordered form second.
+//
+// The ORDER BY exists so that row 3 of the username column and row 3 of the
+// password column are the same row -- without it the DBMS may return the heap
+// in a different order per request. It also costs one "ORDER BY col,col,..."
+// per payload, which a target that truncates its query cannot always afford.
+// Offering the unordered form as a fallback means such a target still yields
+// its rows; the caller pays for it with row alignment that rests on the DBMS
+// returning a stable order, so the ordered form is always tried first.
+func buildDumpPayloads(pls []string, backend, database, table, column string, columns []string, offset int) []string {
 	if len(pls) == 0 {
-		return ""
+		return nil
 	}
 	pl := normalizeTokens(pls[0])
 	pl = substituteToken(pl, backend, "db", database)
 	pl = substituteToken(pl, backend, "tbl", table)
 	pl = substituteToken(pl, backend, "col", column)
-	pl = applyRowOrder(insertOffsetPlaceholder(pl, backend), backend, columns)
-	return renderOffset(pl, backend, offset)
+	pl = insertOffsetPlaceholder(pl, backend)
+	ordered := renderOffset(applyRowOrder(pl, backend, columns), backend, offset)
+	unordered := renderOffset(pl, backend, offset)
+	if ordered == unordered {
+		return []string{ordered}
+	}
+	return []string{ordered, unordered}
 }

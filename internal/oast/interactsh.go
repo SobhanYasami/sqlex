@@ -22,11 +22,16 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 )
+
+// maxSelfTestWait bounds Client.SelfTest, which runs before any payload is
+// sent and must not consume the run's whole callback budget.
+const maxSelfTestWait = 12 * time.Second
 
 // DefaultServers are the public interactsh instances, tried in order.
 var DefaultServers = []string{"oast.pro", "oast.live", "oast.site", "oast.online", "oast.fun", "oast.me"}
@@ -52,9 +57,10 @@ type Client struct {
 	http          *http.Client
 	domain        string
 
-	mu       sync.Mutex
-	seen     map[string]bool
-	received []Interaction
+	mu        sync.Mutex
+	seen      map[string]bool
+	received  []Interaction
+	selfTests []string
 	// static is set when the operator supplied their own collaborator domain
 	// that we cannot poll (e.g. Burp Collaborator).
 	static bool
@@ -183,15 +189,18 @@ func (c *Client) Poll(ctx context.Context) ([]Interaction, error) {
 	}
 
 	var fresh []Interaction
+	var undecoded int
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, item := range payload.Data {
 		plain, err := decryptMessage(key, item)
 		if err != nil {
+			undecoded++
 			continue
 		}
 		var in Interaction
 		if err := json.Unmarshal(plain, &in); err != nil {
+			undecoded++
 			continue
 		}
 		fp := in.UniqueID + in.Protocol + in.Timestamp + in.RemoteAddress
@@ -201,6 +210,13 @@ func (c *Client) Poll(ctx context.Context) ([]Interaction, error) {
 		c.seen[fp] = true
 		c.received = append(c.received, in)
 		fresh = append(fresh, in)
+	}
+	// A callback that arrives and cannot be read is a broken client, not a
+	// quiet target. Say so instead of returning "nothing happened" -- but only
+	// when nothing at all could be read, so that a batch of already-seen
+	// duplicates alongside one bad item is not reported as a failure.
+	if undecoded == len(payload.Data) {
+		return nil, fmt.Errorf("poll: %d interaction(s) received but none could be decoded", undecoded)
 	}
 	return fresh, nil
 }
@@ -274,9 +290,12 @@ func decryptMessage(key []byte, encoded string) ([]byte, error) {
 	if len(ct) < aes.BlockSize {
 		return nil, fmt.Errorf("ciphertext too short")
 	}
+	// interactsh sends IV || AES-CTR(plaintext). Decrypting with CFB yields a
+	// correct first block and garbage after it -- which json.Unmarshal rejects,
+	// so every callback was silently dropped and -t O could never report a hit.
 	iv := ct[:aes.BlockSize]
 	out := make([]byte, len(ct)-aes.BlockSize)
-	cipher.NewCFBDecrypter(block, iv).XORKeyStream(out, ct[aes.BlockSize:])
+	cipher.NewCTR(block, iv).XORKeyStream(out, ct[aes.BlockSize:])
 	return out, nil
 }
 
@@ -318,4 +337,53 @@ func sanitizeLabel(s string) string {
 		}
 	}
 	return sb.String()
+}
+
+// SelfTest proves the callback channel works from this host before any target
+// payload is judged by it.
+//
+// Without it, "no callback" is ambiguous: it means either the target never made
+// an outbound request, or the interactsh server is unreachable from here, or
+// the network in between drops the lookup. Those are opposite conclusions —
+// the first is a real negative result about the target, the second says nothing
+// about the target at all. The test resolves a unique subdomain of the
+// registered domain and waits for that lookup to come back through the poll
+// API; a hit means payload-to-callback would have worked.
+//
+// Static (operator-supplied) domains cannot be polled, so they report false.
+func (c *Client) SelfTest(ctx context.Context, timeout time.Duration) bool {
+	if c.static {
+		return false
+	}
+	// A working channel answers in a poll interval or two, so the test is
+	// capped well below --oast-timeout: a broken one must not spend the whole
+	// callback budget before the scan has sent its first payload.
+	if timeout <= 0 || timeout > maxSelfTestWait {
+		timeout = maxSelfTestWait
+	}
+	label := "st" + randomID(6)
+	host := c.Subdomain(label)
+	c.mu.Lock()
+	c.selfTests = append(c.selfTests, label)
+	c.mu.Unlock()
+	go func() {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, _ = net.DefaultResolver.LookupHost(lookupCtx, host)
+	}()
+	return len(c.WaitFor(ctx, label, timeout)) > 0
+}
+
+// IsSelfTest reports whether an interaction was caused by SelfTest rather than
+// by the target, so a caller counting callbacks does not count its own probe.
+func (c *Client) IsSelfTest(in Interaction) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := strings.ToLower(in.FullID)
+	for _, l := range c.selfTests {
+		if strings.HasPrefix(id, l+".") {
+			return true
+		}
+	}
+	return false
 }

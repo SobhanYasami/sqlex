@@ -1,42 +1,52 @@
 # sqlex
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-[![Go](https://img.shields.io/badge/go-1.21+-00ADD8?style=flat-square&logo=go)](https://golang.org)
+[![Go](https://img.shields.io/badge/go-1.22+-00ADD8?style=flat-square&logo=go)](https://golang.org)
 
 Advanced SQL injection detection and exploitation tool written in Go. Single static binary, no runtime dependencies, true concurrency via goroutine pools.
 
-**→ [Full User Guide & Tool Chaining (nuclei, katana, ffuf, Burp)](docs/USERGUIDE.md)**
+**→ [Full User Guide & Tool Chaining (nuclei, katana, ffuf, Burp)](docs/USERGUIDE.md)** · **[Changelog](CHANGELOG.md)**
 
-**→ [Lab writeups](lab-writeup/README.md)** — 25 labs solved end to end with full
-transcripts and ground-truth checks, including six live PortSwigger Web Security Academy
-targets ([LAB-20](lab-writeup/writeups/LAB-20.md): Oracle, credential table dumped blind;
+**→ [Lab writeups](lab-writeup/README.md)** — 28 labs solved end to end with full
+transcripts and ground-truth checks, plus a negative control and one unsolved target,
+across eleven live PortSwigger Web Security Academy labs ([LAB-20](lab-writeup/writeups/LAB-20.md): Oracle, credential table dumped blind;
 [LAB-21](lab-writeup/writeups/LAB-21.md): PostgreSQL, UNION column count;
 [LAB-22](lab-writeup/writeups/LAB-22.md): PostgreSQL, UNION text column;
 [LAB-23](lab-writeup/writeups/LAB-23.md): PostgreSQL, credentials read through a UNION in one
 request; [LAB-24](lab-writeup/writeups/LAB-24.md): PostgreSQL, both fields through a single
 string-compatible column; [LAB-25](lab-writeup/writeups/LAB-25.md): PostgreSQL, blind through
-a tracking cookie with no error and no size signal).
+a tracking cookie with no error and no size signal; [LAB-26](lab-writeup/writeups/LAB-26.md):
+PostgreSQL, visible DBMS errors through a tracking cookie whose query is truncated at 95
+characters; [LAB-27](lab-writeup/writeups/LAB-27.md): PostgreSQL, blind with time delays,
+solved by detection alone; [LAB-28](lab-writeup/writeups/LAB-28.md): PostgreSQL, credentials
+read one character at a time off nothing but the clock; [LAB-29](lab-writeup/writeups/LAB-29.md):
+an OS command injection target used as a negative control, where a clean "nothing found" is
+the right answer; [LAB-30](lab-writeup/writeups/LAB-30.md): out-of-band, unsolved without a
+Burp Collaborator domain, and the run that found `-t O` had never been able to read a
+callback at all).
 
 ## Features
 
 - **Techniques**: boolean-based blind · error-based · time-based blind · stacked queries · out-of-band (DNS/HTTP)
 - **DBMS**: MySQL · Microsoft SQL Server · PostgreSQL · Oracle · Microsoft Access
 - **WAF evasion**: 47 tamper scripts · WAF fingerprinting (20+ products) · `--auto-tamper` chain selection
-- **Out-of-band**: built-in interactsh client (or Burp Collaborator) for fully-blind targets
+- **Out-of-band**: built-in interactsh client (or Burp Collaborator) for fully-blind targets, with a channel self-test at startup so a silent run is never mistaken for a negative result
 - **Second-order**: `--second-url` evaluates the response of a *different* endpoint
 - **Anti-ban**: jittered pacing · exponential backoff on 403/429 · `Retry-After` · circuit breaker · client-IP rotation
-- **Low false positives**: differential confirmation everywhere; time-based detection models endpoint latency noise and refuses to guess
+- **Low false positives**: differential confirmation everywhere; error-based evidence is judged only on what the DBMS *computed*, so a payload the application echoes back — even truncated — is not mistaken for a result; time-based detection models endpoint latency noise and refuses to guess
 - **Reporting**: JSONL findings · markdown report with a matched control request · curl PoC · pipeline exit codes
+- **Tight targets**: `--max-payload-len` keeps every payload inside a target that truncates the statement it builds, with compact per-DBMS vectors to match
 - **Extraction operators**: `>` (binary search) · `NOT BETWEEN` · `IN(…)` · `=` (linear)
-- **Enumeration**: banner · current user · current DB · hostname · databases · tables · columns · full table dump (CSV)
+- **Verified time-based extraction**: every character a time vector returns is re-checked with a direct equality probe, and a value that never confirms is reported as unverified rather than printed as data; slow runs narrate themselves as characters arrive
+- **Enumeration**: banner · current user · current DB · hostname · databases · tables · columns · full table dump (CSV) — `-D` is optional and defaults to the database the connection is already on
 - **UNION prep**: `--union-cols` counts the columns the vulnerable query returns, cross-checking a `UNION SELECT NULL,…` ramp against an `ORDER BY` ramp; `--union-char` finds which of them carries string data back into the response, and `--union-dump` reads a named table out through it in a single request
 - **Session resumption**: SQLite-backed per-target session under `~/.sqlex/<host>/<hash>/`
-- **Concurrency**: goroutine pool (`--threads N`) for parallel character extraction
+- **Concurrency**: goroutine pool (`--threads N`) for parallel character extraction — with a warning when it is used on a time-based vector, where concurrent sleeps corrupt each other's timings
 - **Injection points**: GET · POST · Cookie · HTTP headers · JSON body · XML body · multipart
 
 ## Installation
 
-**One-liner** (requires Go 1.21+):
+**One-liner** (requires Go 1.22+):
 
 ```sh
 go install github.com/SobhanYasami/sqlex/cmd/sqlex@latest
@@ -45,7 +55,7 @@ go install github.com/SobhanYasami/sqlex/cmd/sqlex@latest
 **Specific version**:
 
 ```sh
-go install github.com/SobhanYasami/sqlex/cmd/sqlex@v1.2.0
+go install github.com/SobhanYasami/sqlex/cmd/sqlex@v1.3.0
 ```
 
 **From source**:
@@ -133,6 +143,7 @@ sqlex -u "http://target/page?id=1" --flush-session --dbs
 | `--not-string` | | | String present on false response |
 | `--code` | | | HTTP status code indicating true |
 | `--text-only` | | | Compare text content only (ignore tags) |
+| `--max-payload-len` | | `0` | Skip payloads longer than N characters (targets that truncate the query they build); `0` = no cap |
 
 ### Request Tuning
 

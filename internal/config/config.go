@@ -40,47 +40,52 @@ func ParseTechniques(s string) Technique {
 
 // Config is read-only after CLI parse. Passed by pointer everywhere.
 type Config struct {
-	URL          string
-	Data         string
-	Cookie       string
-	Proxy        string
-	Headers      http.Header
-	Level        int
-	MatchString  string
-	NotString    string
-	Code         int
-	TextOnly     bool
-	Param        string // --test-parameter
-	DBMS         string
-	Prefix       string
-	Suffix       string
-	Technique    Technique
-	Delay        time.Duration
-	Timeout      time.Duration
-	TimeSec      time.Duration
-	Retry        int
-	Threads      int
-	FetchUsing   string
-	SessionDir   string
-	FlushSession bool
-	FreshQueries bool
-	Batch        bool
-	SkipURLEnc   bool
-	SafeChars    string
-	ConfirmPL    bool // --confirm-payloads
-	TestFilter   string
-	IgnoreCode   []int
-	IsJSON       bool
-	IsXML        bool
-	IsMultipart  bool
-	RequestFile  string
-	BulkFile     string
-	ForceSSL     bool
-	FollowRedir  *bool // nil = smart, true = always, false = never
-	RandomAgent  bool
-	MobileAgent  bool
-	Verbose      int
-	SQLShell     bool
+	URL         string
+	Data        string
+	Cookie      string
+	Proxy       string
+	Headers     http.Header
+	Level       int
+	MatchString string
+	NotString   string
+	Code        int
+	TextOnly    bool
+	Param       string // --test-parameter
+	DBMS        string
+	Prefix      string
+	Suffix      string
+	Technique   Technique
+	Delay       time.Duration
+	Timeout     time.Duration
+	TimeSec     time.Duration
+	Retry       int
+	Threads     int
+	FetchUsing  string
+	// MaxPayloadLen caps the length of a rendered injection payload. Targets
+	// that truncate the statement they build (PortSwigger's visible-error lab
+	// cuts it at 95 characters) silently break any payload longer than the
+	// budget, so anything over the cap is skipped rather than sent. 0 = no cap.
+	MaxPayloadLen int
+	SessionDir    string
+	FlushSession  bool
+	FreshQueries  bool
+	Batch         bool
+	SkipURLEnc    bool
+	SafeChars     string
+	ConfirmPL     bool // --confirm-payloads
+	TestFilter    string
+	IgnoreCode    []int
+	IsJSON        bool
+	IsXML         bool
+	IsMultipart   bool
+	RequestFile   string
+	BulkFile      string
+	ForceSSL      bool
+	FollowRedir   *bool // nil = smart, true = always, false = never
+	RandomAgent   bool
+	MobileAgent   bool
+	Verbose       int
+	SQLShell      bool
 
 	// -- evasion --
 	Tamper      string // comma-separated tamper script names
@@ -183,6 +188,10 @@ type RunState struct {
 	Throttle *throttle.Throttle
 	// OAST is the out-of-band client (nil when OOB is disabled).
 	OAST *oast.Client
+	// OASTVerified records whether the callback channel was proven to work
+	// from this host, so that "no callback" can be read as a fact about the
+	// target rather than about the network.
+	OASTVerified bool
 	// WAF is the fingerprint result for the target.
 	WAF waf.Result
 	// BlockedBody reports whether the last response looked like a block page.

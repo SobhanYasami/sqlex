@@ -277,6 +277,15 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.printRunStats()
 		return nil
 	}
+	// Concurrency and a stopwatch do not mix: parallel requests that each ask
+	// the DBMS to sleep queue behind one another, and a request that waited on
+	// someone else's PG_SLEEP looks exactly like a request whose own condition
+	// was true. Every extracted character then rests on a race.
+	if vectorType == "time_vector" && cfg.Threads > 1 && wantsEnumeration(cfg) {
+		yellow.Fprintf(color.Output,
+			"[WARNING] --threads %d with a time-based vector: concurrent sleeps inflate each other's timing and corrupt inference; --threads 1 is the reliable setting\n",
+			cfg.Threads)
+	}
 	base := injResult.Base
 	attack01 := injResult.BooleanFalseAttack
 	if attack01 == nil {
@@ -339,6 +348,21 @@ func (e *Engine) Run(ctx context.Context) error {
 			for i, db := range res.Result {
 				fmt.Fprintf(color.Output, "  [%d] %s\n", i+1, db)
 			}
+		}
+	}
+
+	// -D is optional. Every enumeration block below is gated on cfg.DB, so a run
+	// like `-T users -C username,password --dump` with no -D used to fall through
+	// all of them and exit 0 having asked the target nothing. Fill the gap with
+	// the database the connection is already on, the way an interactive client
+	// would resolve an unqualified table name.
+	if cfg.DB == "" && (cfg.GetTables || cfg.GetColumns || cfg.CountOnly || cfg.Dump) {
+		res, err := e.enum.FetchCurrentDB(ctx, cfg, e.rs, e.client, base, attack01, headers, param, injType, vector, vectorType, sessionPath)
+		if err == nil && res.OK && res.Result != "" {
+			cfg.DB = res.Result
+			cyan.Fprintf(color.Output, "[INFO] no -D given, using current database '%s'\n", cfg.DB)
+		} else {
+			red.Fprintln(color.Error, "[ERROR] no -D given and the current database could not be read; re-run with -D <database>")
 		}
 	}
 
@@ -427,6 +451,13 @@ func (e *Engine) setupOAST(ctx context.Context) error {
 	}
 	e.rs.OAST = oc
 	cyan.Fprintf(color.Output, "[INFO] OOB domain: %s\n", oc.Domain())
+	if oc.SelfTest(ctx, cfg.OASTTimeout) {
+		e.rs.OASTVerified = true
+		cyan.Fprintln(color.Output, "[INFO] OOB channel verified: a lookup from this host reached the collaborator")
+	} else {
+		yellow.Fprintln(color.Output,
+			"[WARNING] OOB channel self-test produced no callback: the collaborator is unreachable or filtered from here, so a silent run proves nothing about the target")
+	}
 	return nil
 }
 

@@ -79,7 +79,10 @@ func (f *fakeInteractsh) handler(t *testing.T) http.Handler {
 			if _, err := io.ReadFull(rand.Reader, iv); err != nil {
 				t.Fatal(err)
 			}
-			cipher.NewCFBEncrypter(block, iv).XORKeyStream(buf[aes.BlockSize:], plain)
+			// interactsh encrypts with AES-CTR. The fake server used CFB here,
+			// which matched the client's (wrong) reading and let a protocol bug
+			// pass the suite while every real callback was dropped.
+			cipher.NewCTR(block, iv).XORKeyStream(buf[aes.BlockSize:], plain)
 			out.Data = append(out.Data, base64.StdEncoding.EncodeToString(buf))
 		}
 		json.NewEncoder(w).Encode(out)

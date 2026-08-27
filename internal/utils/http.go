@@ -295,6 +295,82 @@ var namedEntities = strings.NewReplacer(
 
 func escapeNamed(s string) string { return namedEntities.Replace(s) }
 
+// markerEcho matches the delimited marker error-based payloads carry.
+var markerEcho = regexp.MustCompile(`(?is)(?:r0oth3x49|START|Injected)~.*?~END`)
+
+// echoContext is how many characters before a marker are compared when
+// deciding whether the marker arrived as DBMS output or as a copy of the
+// request. Long enough to carry the payload's own SQL punctuation, short
+// enough to survive an echo the app truncated.
+const echoContext = 10
+
+// StripEchoedMarkers blanks marker occurrences that arrived as part of a copy
+// of the request rather than as something the DBMS computed.
+//
+// StripPayloadEcho only removes a *verbatim* echo. An application that prints
+// its failing statement often prints a truncated one -- PortSwigger's
+// visible-error lab cuts the SQL a few characters short -- so the echo no
+// longer matches the payload byte for byte and the marker survives into the
+// evidence. What still gives it away is the context: in an echo the marker is
+// preceded by the payload's own SQL, while in real DBMS output it is preceded
+// by the error message ("...varchar value '", "...type numeric: \"").
+func StripEchoedMarkers(body, payload string) string {
+	if body == "" || payload == "" || !markerEcho.MatchString(payload) {
+		return body
+	}
+	out := []byte(body)
+	for _, loc := range markerEcho.FindAllStringIndex(body, -1) {
+		start, end := loc[0], loc[1]
+		if !markerPrecededBySamePayloadContext(body, payload, body[start:end], start) {
+			continue
+		}
+		for i := start; i < end; i++ {
+			out[i] = ' '
+		}
+	}
+	return string(out)
+}
+
+// markerPrecededBySamePayloadContext reports whether the marker at idx in body
+// is preceded by the same text that precedes it inside the payload.
+func markerPrecededBySamePayloadContext(body, payload, marker string, idx int) bool {
+	bodyCtx := normalizeEchoContext(body[:idx])
+	if bodyCtx == "" {
+		return false
+	}
+	for _, variant := range []string{payload, URLDecode(payload)} {
+		for _, at := range allIndexes(variant, marker) {
+			if normalizeEchoContext(variant[:at]) == bodyCtx {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// normalizeEchoContext reduces the tail of a string to a comparable form:
+// HTML-unescaped, whitespace removed, lowercased, last echoContext characters.
+func normalizeEchoContext(s string) string {
+	s = strings.ToLower(html.UnescapeString(s))
+	s = strings.Join(strings.Fields(s), "")
+	if r := []rune(s); len(r) > echoContext {
+		s = string(r[len(r)-echoContext:])
+	}
+	return s
+}
+
+func allIndexes(haystack, needle string) []int {
+	var out []int
+	for off := 0; ; {
+		i := strings.Index(haystack[off:], needle)
+		if i < 0 {
+			return out
+		}
+		out = append(out, off+i)
+		off += i + 1
+	}
+}
+
 // SearchPossibleDBMSErrors scans an HTTP response body for known SQL error patterns.
 // Returns the first matching DBMS name, or empty string.
 func SearchPossibleDBMSErrors(html string) string {

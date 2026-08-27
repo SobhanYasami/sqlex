@@ -473,6 +473,241 @@ that looks like data is worse than a failure that says so.
 
 ---
 
+## 23. A quoted payload token counted as a successful error-based injection
+
+`detection/injection.go`
+
+Found on LAB-26 (PortSwigger "Visible error-based SQL injection", PostgreSQL 12.22).
+Cold run against the tracking cookie:
+
+```
+[SUCCESS] 'TrackingId' is vulnerable
+  Backend  : Microsoft SQL Server
+  Technique: error-based
+  Payload  :  AND 3082 IN (SELECT ('r0oth3x49~1337~END'))--
+```
+
+The backend is PostgreSQL, and the payload never executed. It is an MSSQL string payload
+that carries the marker as a literal; PostgreSQL answered with a parse error that quotes
+the offending token back:
+
+```
+ERROR: syntax error at or near "r0oth3x49"
+```
+
+`checkErrorBased` fell through to `strings.Contains(evidence, "r0oth3x49")` whenever no
+error regex matched, so any parse error over a marker-carrying payload read as a confirmed
+injection — and the reported DBMS was whichever DBMS the payload was written for. A wrong
+backend stated as `confirmed` is worse than no detection: everything downstream picks its
+payloads from it.
+
+The marker is now required to arrive **delimited** (`…~value~END`), the only shape that
+requires the server to have built the string rather than merely repeated it.
+
+## 24. A truncated echo of the payload passed as DBMS output
+
+`utils/http.go`
+
+Same lab, one payload later, same wrong verdict. With a `'` prefix the application stops
+raising a bare parse error and instead prints its own failing statement — which contains
+the payload, marker included, fully delimited:
+
+```
+Unterminated string literal started at position 95 in SQL SELECT * FROM tracking WHERE id =
+'XlA8TvgX2RNUXpGP' AND 3082 IN (SELECT ('r0oth3x49~1337~END')'. Expected  char
+```
+
+`StripPayloadEcho` (defect 18's fix) exists for this and did not fire: it removes a
+**verbatim** copy of the payload, and this echo is truncated — the trailing `)--` is gone.
+
+`StripEchoedMarkers` now judges a marker by what precedes it. In an echo the marker is
+preceded by the payload's own SQL; in real DBMS output it is preceded by error prose
+(`varchar value '`, `type numeric: "`). Ten characters of context, HTML-unescaped and
+whitespace-normalised, separate the two cases.
+
+## 25. Every payload was longer than the target would accept
+
+`payloads/payloads.json`, `config`, `detection/injection.go`, `extract/extractor.go`
+
+With defects 23 and 24 fixed, the same lab reported `no injectable parameters found` —
+correct, and useless. The application truncates the statement it builds at 95 characters:
+
+```
+total=60 -> ok
+total=61 -> TRUNCATED
+```
+
+`SELECT * FROM tracking WHERE id = '` is 35 of those, leaving 60. sqlex's PostgreSQL
+error payload spells its marker out as a `CHR(114)||CHR(48)||…` chain, about 150
+characters, and was cut mid-expression on every request.
+
+Three changes. A **compact cast vector**, `AND 1=[INFERENCE]::INT`, with 10 characters of
+overhead instead of ~120, detected by `AND 1=(SELECT 'x'||668*2)::INT` — whose `1336` is
+computed by the DBMS and never appears in the request, so it cannot be echoed into defect
+23. A `cast_error` regex to read values out of `invalid input syntax for type integer: "…"`.
+And **`--max-payload-len N`**, which skips payloads over the budget instead of sending
+them: on a truncating target they are guaranteed parse errors, and the resulting
+"not injectable" is an artifact of the tool's own payload length rather than a fact about
+the target.
+
+## 26. `--count` and `--dump` failed behind the compact cast vector
+
+`extract/extractor.go`, `enumeration/advance.go`
+
+Two separate failures on the same run, both specific to leaking through a failed cast.
+
+`--count` returned nothing: `(SELECT COUNT(*) FROM users)::INT` **succeeds**, because a
+count is already a number, and a cast that succeeds prints no error to read.
+`expandTextCoercion` now also offers each query payload as `('~'||payload)` behind a bare
+cast vector, forcing a numeric result into text so the cast fails; `cast_error` strips the
+leading `~`. The plain form is still tried first — it is shorter, and on a truncating
+target the shortest form is often the only one that fits.
+
+`--dump` returned `NULL` for every cell: the row-dump query carries
+`ORDER BY username,password` so that row *n* of one column is row *n* of the other, and
+with it the payload renders at 86 characters — over budget, skipped, no value.
+`buildDumpPayloads` now returns the ordered form followed by the unordered one as a
+fallback, so the rows arrive; their alignment then rests on the DBMS returning a stable
+order rather than on the query demanding one.
+
+## 27. Concurrent threads poisoned every time-based measurement
+
+`engine/engine.go`
+
+On LAB-27's target a 2-second sleep measured 54.8 seconds. The application serialises
+sleeping queries: while one request sits inside `PG_SLEEP`, the next one queues behind it
+and inherits the wait. With the default thread count every timing in a batch is then
+contaminated — and contaminated *upward*, which is exactly what a "true" answer looks
+like, so the inference does not fail, it lies.
+
+There is no threshold that fixes this; the measurement itself is invalid. Starting an
+enumeration on a `time_vector` with `--threads > 1` now prints
+
+```
+[WARNING] --threads N with a time-based vector: concurrent sleeps inflate each other's
+timing and corrupt inference; --threads 1 is the reliable setting
+```
+
+## 28. A mis-read character was reported as data
+
+`extract/confirm.go` (new), `extract/extractor.go`
+
+`--current-db` on LAB-27 returned `publtc`; the value is `public`. Position 5 read `t`
+(0x74) instead of `i` (0x69), and nothing in the output said so. Asked directly, the DBMS
+answered correctly — it was the binary **search** that went wrong: one contaminated
+comparison moves the walk into the wrong half of the range, and every later comparison for
+that character stays consistent with the mistake. The result is a plausible character, not
+a visible error. On a deterministic channel this cannot happen; on a stopwatch it happens
+whenever the network hiccups.
+
+`extractCharAt` is now a wrapper. The search runs as before, and on a time vector its
+answer is put to an **equality probe**: does position *n* equal *c*? Only a delay on that
+probe accepts the character. A disagreement re-runs the search (`charResearchAttempts = 2`
+retries); if the character still never confirms it is returned anyway — a named guess beats
+a silent substitution — with
+
+```
+[WARNING] character N ('c') could not be confirmed after 3 searches; the value may be wrong
+```
+
+`needsCharConfirmation` gates the whole thing on `VectorType == "time_vector"`, so boolean
+and error extraction pay nothing.
+
+## 29. `--dump` without `-D` did nothing and exited 0
+
+`engine/engine.go`
+
+`-T users -C username,password --count --dump` against a target with a confirmed vector
+printed the finding, printed `[STATS] 5 requests`, and stopped. No rows, no error, exit
+status 0. Every enumeration block is gated on `cfg.DB != ""`, so with no `-D` the run fell
+through all of them silently — the worst possible outcome, because the output looks like a
+target that had nothing to give rather than a run that never asked.
+
+The database is not information the operator has to supply: the connection is already on
+one. When `--tables`, `--columns`, `--count` or `--dump` is requested with no `-D`, sqlex
+now resolves the current database first and says which one it picked:
+
+```
+[INFO] no -D given, using current database 'public'
+```
+
+and if that lookup fails, it says *that* instead of pretending there was nothing to do.
+
+## 30. A 25-minute extraction printed nothing while it ran
+
+`extract/progress.go` (new), `extract/extractor.go`
+
+Extraction had no output at any verbosity. On a boolean channel nobody notices — a value
+resolves in seconds. On LAB-28's time channel the credential table took 793
+requests and 25 minutes, and for all 25 of them the terminal showed the `[SUCCESS]` block
+and nothing else. A working run and a hung one were indistinguishable, and the only way to
+tell them apart was to read the session database by hand.
+
+Sequential extraction now redraws the value as it arrives:
+
+```
+[INFO] dump_public_users_password_0: kt9b0kfbuk9eu2 (14/20)
+```
+
+A redirected run gets each finished value on its own line instead, so a log file does not
+become one 700-character blob. `showsProgress` turns the whole thing on for `time_vector`
+at any verbosity, and for anything else only at `-v 2` — the fast channels do not need it
+and their output stays as it was. The threaded path is deliberately excluded: characters
+land out of order there, and a partial value printed out of order is worse than none.
+
+## 31. Every out-of-band callback was decrypted into garbage and dropped
+
+`oast/interactsh.go`
+
+`-t O` could not report a finding under any circumstances. Interactions arrived, were
+decrypted with the wrong stream mode, failed `json.Unmarshal`, and were skipped by a bare
+`continue`; `Poll` then returned `(nil, nil)`, which the caller reads as "the target stayed
+quiet".
+
+The plaintext told the story: `{"protocol":"dns` — one correct AES block — followed by
+noise. interactsh sends `IV || AES-CTR(plaintext)` and the client used
+`cipher.NewCFBDecrypter`. CFB's first block depends only on the IV, so it matches; after
+that CFB feeds ciphertext through the block cipher while CTR counts, and the key streams
+diverge permanently. Trying all four stream modes against a live interaction produced valid
+JSON for exactly one of them, and the fix is `cipher.NewCTR`.
+
+Two secondary faults kept it hidden and are fixed with it:
+
+- `Poll` now reports `poll: N interaction(s) received but none could be decoded` instead of
+  returning an empty result, so a broken client can never again impersonate a quiet target.
+- `TestRegisterAndPoll`'s fake interactsh server encrypted with `NewCFBEncrypter` — the
+  client's own wrong assumption, restated. Client and test agreed with each other and
+  disagreed with the protocol, so the suite passed on a dead feature. The fake now uses
+  CTR, and `crypto_test.go` pins the mode independently.
+
+Found on LAB-30, where it turned a genuinely unanswerable question ("did the target call
+back?") into a confident "no".
+
+## 32. A silent OOB run could not be told apart from a broken OOB channel
+
+`oast/interactsh.go`, `engine/engine.go`, `detection/oob.go`
+
+`oob: no callback within 25s` has two opposite meanings — the target made no outbound
+request, or nothing from this host can reach the collaborator — and the run gave no way to
+tell which. The first is a result; the second is a failed experiment.
+
+`Client.SelfTest` now runs once at startup: sqlex resolves a unique subdomain of its own
+OOB domain and waits for that lookup to come back through the poll API. One DNS query buys
+a readable run:
+
+```
+[INFO] OOB channel verified: a lookup from this host reached the collaborator
+```
+
+and when it fails, the finding message says `…and the channel self-test also failed —
+result is inconclusive, not negative`.
+
+Callbacks that carry none of the run's payload labels are now summarised as noise instead
+of being reported as near-misses, with this run's own self-test lookups filtered out first
+and the interactions themselves listed at `-v 2`. A shared collaborator domain attracts a
+constant trickle of these — bare-domain probes from public resolvers, `_.<domain>` service
+lookups — and treating them as evidence would manufacture findings.
+
 ## Regression tests
 
 Each fix above has a test, so the behaviour is pinned rather than just currently
@@ -490,6 +725,12 @@ working:
 | `internal/extract` | the nearest-reference decision engages only when page similarity is the sole discriminator |
 | `cmd/sqlex` | Burp request parsing (CRLF, Host, cookies, Content-Length), bulk target parsing |
 | `internal/utils` (echo stripping) | named-entity (`&apos;`) and numeric-entity echoes both stripped; `SameResponseEcho` matches the reference page through a reflected payload and still separates the true page from the false one |
+| `internal/detection` (`errorbased_marker_test.go`) | a PostgreSQL parse error quoting the marker token is not evidence; a delimited marker in an MSSQL conversion error or a PostgreSQL cast error still is |
+| `internal/utils` (`echomarker_test.go`) | the lab's truncated request echo is stripped, real DBMS output carrying the same marker is kept, and a payload with no marker literal is left untouched |
+| `internal/extract` (`confirm_test.go`) | the equality-probe confirmation engages on a time vector and on no other vector type, so deterministic channels keep their request count |
+| `internal/extract` (`progress_test.go`) | live progress narrates a time-based run at default verbosity and stays silent on the deterministic channels unless `-v 2` |
+| `internal/oast` (`crypto_test.go`) | interactsh's AES-CTR stream round-trips, and the CFB misread that hid the bug is pinned: one correct block, then non-JSON |
+| `internal/oast` (`interactsh_test.go`) | the fake interactsh server encrypts the way the real one does, so a client/protocol mismatch fails the suite instead of passing it |
 | `internal/union` | padding width and `FROM DUAL` per backend, separator insertion for an empty break-out, comment-terminator detection, both ramps agreeing on a three-column target, the UNION ramp stopping at the first width that parses, and a non-SELECT target reporting nothing rather than the ceiling |
 
 The pre-existing cookie and header tests passed throughout, because they call

@@ -2,16 +2,21 @@
 
 Labs 01-19 were solved with `sqlex` against a local target whose database contents
 were known in advance, so each claim can be checked against ground truth rather
-than taken on trust. Labs 20-25 are live PortSwigger Web Security Academy
-targets with randomised schemas, where the ground truth is instead a hand-driven
-UNION attack reading the same rows through a different technique. Full stdout for
-every run is in `transcripts/`, one file per lab, captured verbatim from a single
-build — with one exception: the LAB-21 instance was torn down partway through a
-clean re-capture, so that transcript is the real sequence of runs made while it
-was live, each labelled with the code state it was made on. Its header says so,
-and the one run whose stdout did not survive is named there.
+than taken on trust. Labs 20-30 are live PortSwigger Web Security Academy
+targets with randomised schemas — LAB-29 excepted, which is an OS command injection
+lab carried here as a negative control, and LAB-30, which was not solved — where the ground truth
+is instead a hand-driven attack reading the same rows through a different
+technique — a UNION query on the UNION labs, a whole-string equality probe against
+the clock on the time-based ones. Full stdout for every run is in `transcripts/`,
+one file per lab, captured verbatim from a single build — with two exceptions,
+both named in their own headers: the LAB-21 instance
+was torn down partway through a clean re-capture, so that transcript is the real
+sequence of runs made while it was live, each labelled with the code state it was
+made on; and the LAB-26 and LAB-27 runs had their tee'd logs written to a stale
+scratchpad path and lost, so those two transcripts reproduce the run output as it
+was read at the time inside reconstructed shell framing.
 
-Solving them surfaced 22 defects in sqlex, several of which silently produced
+Solving them surfaced 32 defects in sqlex, several of which silently produced
 *wrong* data rather than failing. Those are written up separately in
 [FIXES.md](FIXES.md); the fixes are in the tree. Defects 1-17 were found on the
 local labs and every transcript was regenerated after fixing them; 18-20 were
@@ -20,7 +25,19 @@ confirm they still produce the output stored here. LAB-22 and LAB-23 surfaced no
 new defects; they added the second and third steps of the UNION attack instead.
 LAB-24 needed no code at all — it is the case LAB-23's payload shape was general
 for, run against a target that actually enforces it. LAB-25 needed none either:
-it is a blind cookie target that the pre-existing inference path already covered.
+it is a blind cookie target that the pre-existing inference path already covered. LAB-26
+surfaced four (defects 23-26): two false positives that reported the wrong backend as
+`confirmed`, and two failures to fit inside a target that truncates the query it builds.
+LAB-29 is not a SQL injection lab at all — it is an OS command injection target
+used as a negative control, and it surfaced nothing because sqlex correctly found
+nothing. LAB-30 is the only lab here that was **not** solved — it needs a Burp
+Collaborator domain — but it surfaced the worst defect in the set (31: every
+out-of-band callback was decrypted with the wrong stream mode and silently
+dropped, so `-t O` could never report a hit) along with 32. LAB-27 and LAB-28 are the same time-based channel and surfaced four more
+(defects 27-30):
+concurrent threads poisoning every timing measurement, a mis-read character reported as
+data with no warning, `--dump` without `-D` exiting 0 having asked the target nothing, and
+a half-hour extraction that printed nothing at all while it ran.
 
 ## Running the labs yourself
 
@@ -74,6 +91,11 @@ every request — useful for seeing exactly what went on the wire.
 | 23 | PortSwigger Academy (PostgreSQL) | live remote target, `--union-dump` reads the credential table in one request; administrator login | [writeups/LAB-23.md](writeups/LAB-23.md) |
 | 24 | PortSwigger Academy (PostgreSQL) | live remote target, only one string-compatible column; both fields through a single slot | [writeups/LAB-24.md](writeups/LAB-24.md) |
 | 25 | PortSwigger Academy (PostgreSQL) | live remote target, blind through a tracking cookie, `--string` oracle, credentials inferred a bit at a time | [writeups/LAB-25.md](writeups/LAB-25.md) |
+| 26 | PortSwigger Academy (PostgreSQL) | live remote target, visible DBMS errors through a tracking cookie, a 95-character query cap, `--max-payload-len`; administrator login | [writeups/LAB-26.md](writeups/LAB-26.md) |
+| 27 | PortSwigger Academy (PostgreSQL) | live remote target, blind with time delays, no oracle but the clock; detection *is* the solve | [writeups/LAB-27.md](writeups/LAB-27.md) |
+| 28 | PortSwigger Academy (PostgreSQL) | live remote target, credentials read character by character off `PG_SLEEP` timing; administrator login | [writeups/LAB-28.md](writeups/LAB-28.md) |
+| 29 | PortSwigger Academy (OS command injection) | **not a SQLi lab** — negative control: solved by hand, sqlex correctly reports nothing on 483 requests | [writeups/LAB-29.md](writeups/LAB-29.md) |
+| 30 | PortSwigger Academy (out-of-band) | **not solved** — needs a Burp Collaborator domain; found and fixed the OOB client's AES-CTR/CFB defect and made a silent OOB run readable | [writeups/LAB-30.md](writeups/LAB-30.md) |
 
 ## Not covered
 
@@ -83,8 +105,8 @@ exercised — treat it as untested. Oracle was untested until LAB-20, which now
 covers it end to end (fingerprint, `all_tables`/`all_tab_columns` enumeration,
 `ROWNUM` pagination, dump) against a real Oracle 11g XE.
 
-**The rest of the PortSwigger Academy.** Only the six labs in LAB-20 through
-LAB-25 were attempted. Labs whose flow needs a browser session were not.
+**The rest of the PortSwigger Academy.** Only the eleven labs in LAB-20 through
+LAB-30 were attempted. Labs whose flow needs a browser session were not.
 
 **UNION as an extraction technique.** `--union-cols` (LAB-21), `--union-char`
 (LAB-22) and `--union-dump` (LAB-23) are the three steps of a UNION attack, and

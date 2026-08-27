@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var version = "1.2.0"
+var version = "1.3.0"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -50,6 +50,9 @@ func rootCmd() *cobra.Command {
 ██████╔╝ ╚██████╔╝███████╗███████╗██╔╝ ██╗
 ╚═════╝   ╚══▀▀═╝ ╚══════╝╚══════╝╚═╝  ╚═╝`) +
 			fmt.Sprintf("\n                                  v%s\n", version),
+		// `sqlex --version` / `-V` prints just the version, which is what a
+		// packaging script or a bug report needs.
+		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -167,6 +170,8 @@ func rootCmd() *cobra.Command {
 	}
 
 	// Target
+	cmd.SetVersionTemplate("sqlex {{.Version}}\n")
+
 	f := cmd.Flags()
 	f.StringVarP(&cfg.URL, "url", "u", "", "Target URL (e.g. 'http://target/page?id=1')")
 	f.StringVarP(&cfg.Data, "data", "d", "", "Data string to be sent through POST")
@@ -194,6 +199,7 @@ func rootCmd() *cobra.Command {
 	f.Float64Var(&timeSec, "time-sec", 5, "Seconds to delay the response for time-based injection")
 	f.IntVar(&cfg.Retry, "retries", 3, "Retries when the connection timeouts")
 	f.IntVar(&cfg.Threads, "threads", 1, "Max number of concurrent HTTP requests")
+	f.IntVar(&cfg.MaxPayloadLen, "max-payload-len", 0, "Skip payloads longer than N characters (targets that truncate the query they build)")
 	f.BoolVar(&cfg.SkipURLEnc, "skip-urlencode", false, "Skip URL encoding of payload data")
 	f.StringVar(&cfg.SafeChars, "safe-chars", "", "Skip URL encoding of specific characters in payload")
 	f.BoolVar(&cfg.RandomAgent, "random-agent", false, "Use randomly selected HTTP User-Agent header value")

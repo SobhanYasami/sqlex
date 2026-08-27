@@ -119,9 +119,24 @@ func checkOOB(
 			len(fired), oc.Domain())
 	}
 
+	// Every message below has to say whether the callback channel itself was
+	// proven to work, because a silence means opposite things either way.
+	channel := "channel verified"
+	if !rs.OASTVerified {
+		channel = "channel self-test failed, so this is inconclusive"
+	}
+
 	interactions := oc.WaitFor(ctx, "", cfg.OASTTimeout)
 	if len(interactions) == 0 {
-		return nil, fmt.Errorf("oob: no callback within %s", cfg.OASTTimeout)
+		// Distinguish the two very different silences: the target made no
+		// outbound request, or nothing from here can reach the collaborator.
+		if !rs.OASTVerified {
+			return nil, fmt.Errorf(
+				"oob: no callback within %s, and the channel self-test also failed — result is inconclusive, not negative",
+				cfg.OASTTimeout)
+		}
+		return nil, fmt.Errorf("oob: no callback within %s (%s, so the target made no outbound request)",
+			cfg.OASTTimeout, channel)
 	}
 
 	for _, in := range interactions {
@@ -156,5 +171,34 @@ func checkOOB(
 			}, nil
 		}
 	}
-	return nil, fmt.Errorf("oob: %d callback(s) received but none correlated to a payload", len(interactions))
+	// Anything left over did not carry one of this run's labels, so it cannot
+	// have come from a payload we sent. A shared collaborator domain attracts a
+	// steady trickle of such lookups -- public resolvers probing the bare
+	// domain, underscore-prefixed service queries, this run's own channel
+	// self-test -- and counting them as evidence would manufacture findings.
+	// They are summarised, and listed at -v 2 for an operator who wants to look.
+	var unrelated []string
+	for _, in := range interactions {
+		if oc.IsSelfTest(in) {
+			continue
+		}
+		unrelated = append(unrelated,
+			fmt.Sprintf("%s %s from %s", strings.ToUpper(in.Protocol), in.FullID, in.RemoteAddress))
+	}
+	if len(unrelated) == 0 {
+		return nil, fmt.Errorf("oob: no callback within %s beyond this run's own channel self-test (%s)",
+			cfg.OASTTimeout, channel)
+	}
+	if cfg.Verbose >= 2 {
+		shown := unrelated
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		return nil, fmt.Errorf(
+			"oob: no callback carried a payload label within %s (%s; %d unrelated lookup(s) of the collaborator domain: %s)",
+			cfg.OASTTimeout, channel, len(unrelated), strings.Join(shown, "; "))
+	}
+	return nil, fmt.Errorf(
+		"oob: no callback carried a payload label within %s (%s; %d unrelated lookup(s) of the collaborator domain ignored as noise, -v 2 lists them)",
+		cfg.OASTTimeout, channel, len(unrelated))
 }

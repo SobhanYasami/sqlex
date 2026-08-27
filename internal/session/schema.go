@@ -54,4 +54,4 @@ const sqlAddPrefix = `ALTER TABLE tbl_payload ADD COLUMN prefix TEXT NOT NULL DE
 const sqlAddSuffix = `ALTER TABLE tbl_payload ADD COLUMN suffix TEXT NOT NULL DEFAULT "";`
 const sqlAddEvidence = `ALTER TABLE tbl_payload ADD COLUMN evidence TEXT NOT NULL DEFAULT "";`
 const sqlSelectStorage = `SELECT id, value, length FROM storage WHERE type=?;`
-const sqlCountPayload  = `SELECT COUNT(*) FROM tbl_payload;`
+const sqlCountPayload = `SELECT COUNT(*) FROM tbl_payload;`

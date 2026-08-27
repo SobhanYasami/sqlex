@@ -305,6 +305,7 @@
       "(SELECT IFNULL(TABLE_ROWS, 0)FROM(INFORMATION_SCHEMA.TABLES)WHERE(TABLE_SCHEMA IN/**_**/({db}))AND(TABLE_NAME IN({tbl})))"
     ],
     "PostgreSQL": [
+      "(SELECT COUNT(*) FROM {tbl})",
       "(SELECT COUNT(*) FROM {db}.{tbl})"
     ],
     "Microsoft SQL Server": [
@@ -331,6 +332,7 @@
       "(SELECT CONCAT_WS(0x28,0x7e,{col})FROM({db}.`{tbl}`)LIMIT 0,1)"
     ],
     "PostgreSQL": [
+      "(SELECT {col} FROM {tbl} OFFSET 0 LIMIT 1)",
       "(SELECT {col}::text FROM {db}.{tbl} OFFSET 0 LIMIT 1)",
       "(SELECT CONCAT({col})::text FROM {db}.{tbl} OFFSET 0 LIMIT 1)"
     ],

@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -282,6 +283,9 @@ func checkBooleanBased(
 				return nil, ctx.Err()
 			default:
 			}
+			if !withinBudget(cfg, ep.str) {
+				continue
+			}
 			rnum := rand.Intn(8765) + 1234
 			exprTrue := strings.ReplaceAll(ep.str, "[RANDNUM]=[RANDNUM]",
 				fmt.Sprintf("%05d=%04d", rnum, rnum))
@@ -430,6 +434,9 @@ func checkTimeBased(
 				return nil, ctx.Err()
 			default:
 			}
+			if !withinBudget(cfg, ep.str) {
+				continue
+			}
 			expr := strings.ReplaceAll(ep.str, "[SLEEPTIME]", fmt.Sprintf("%d", sleepSec))
 			expr = strings.ReplaceAll(expr, "[ORIGVALUE]", strings.ReplaceAll(param.Value, "*", ""))
 
@@ -483,6 +490,16 @@ func checkTimeBased(
 	return nil, nil
 }
 
+// markerDelimited matches the marker in the only shape that proves the server
+// concatenated it: opening token, a value, and the ~END terminator.
+var markerDelimited = regexp.MustCompile(`(?is)(?:r0oth3x49|START|Injected)~.*?~END`)
+
+// hasDelimitedMarker reports whether the response carries a fully delimited
+// marker rather than a quoted fragment of the payload.
+func hasDelimitedMarker(evidence string) bool {
+	return markerDelimited.MatchString(evidence)
+}
+
 // checkErrorBased fires error-based payloads and checks for the r0oth3x49 marker.
 func checkErrorBased(
 	ctx context.Context,
@@ -518,6 +535,9 @@ func checkErrorBased(
 				return nil, ctx.Err()
 			default:
 			}
+			if !withinBudget(cfg, ep.str) {
+				continue
+			}
 			attack, err := inject.Expression(ctx, cfg, rs, client, ictx, ep.str, false)
 			if err != nil {
 				continue
@@ -531,14 +551,22 @@ func checkErrorBased(
 				payloads.Regex["generic"],
 				payloads.Regex["generic_errors"],
 				payloads.Regex["mssql_string"],
+				payloads.Regex["cast_error"],
 			}
 			// Judge the evidence on the response with the request echo removed:
 			// a reflected copy of the payload is not proof the DBMS evaluated it.
-			evidence := utils.StripPayloadEcho(attack.Text, ep.str)
+			evidence := utils.StripEchoedMarkers(utils.StripPayloadEcho(attack.Text, ep.str), ep.str)
 			value := utils.SearchRegex(errorPatterns, evidence)
 			if value == "" || value == "<blank_value>" {
-				// Also check for the generic r0oth3x49~...~END pattern
-				if !strings.Contains(evidence, "r0oth3x49") && !strings.Contains(evidence, "Injected~") {
+				// Also check for the generic r0oth3x49~...~END pattern. The
+				// marker has to arrive fully delimited: a bare token is not
+				// evidence the DBMS evaluated anything. PostgreSQL quotes the
+				// offending token back in a syntax error -- `syntax error at
+				// or near "r0oth3x49"` -- and StripPayloadEcho cannot remove
+				// that, because what came back is a fragment of the payload
+				// rather than the payload. Accepting it reports the wrong
+				// backend off a payload that only ever produced a parse error.
+				if !hasDelimitedMarker(evidence) {
 					continue
 				}
 			}
@@ -694,6 +722,16 @@ func fingerprint(
 }
 
 // expandPayload generates prefix+payload+suffix combinations.
+// withinBudget reports whether a rendered payload fits --max-payload-len.
+//
+// A target that truncates the statement it builds does not reject a long
+// payload, it silently cuts it mid-expression and answers with a parse error.
+// Sending those is wasted requests at best and a misleading "not injectable"
+// at worst, so they are dropped before they go on the wire.
+func withinBudget(cfg *config.Config, payload string) bool {
+	return cfg.MaxPayloadLen <= 0 || len(payload) <= cfg.MaxPayloadLen
+}
+
 func expandPayload(entry payloads.PayloadEntry, prefix, suffix string) []expandedPayload {
 	var out []expandedPayload
 	if prefix != "" || suffix != "" {
